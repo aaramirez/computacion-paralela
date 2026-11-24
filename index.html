@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="index">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+
+<header class="hero">
+  <span class="eyebrow">Curso visual e interactivo · Computación</span>
+  <h1>El mismo cálculo, cien veces más rápido, y por qué no mil</h1>
+  <p class="lede">Desde 2005 los procesadores no se hacen más rápidos, se hacen más anchos: más núcleos, vectores más largos y GPU con miles de hilos. Aprovecharlos exige pensar el cálculo de otra manera, y casi siempre el límite no es la aritmética sino la memoria. Este curso acelera dos programas capítulo a capítulo y mide cada ganancia contra el techo teórico.</p>
+</header>
+
+<section>
+  <h2>Cómo usar este curso</h2>
+  <div class="prose">
+    <p><b>Estado.</b> El curso está en preparación. La <a href="temario.html">tabla de contenido</a> ya tiene los 12 capítulos con sus secciones y sus laboratorios, y está en revisión.</p>
+    <p><b>Para quién es.</b> Para estudiantes de computación y para quien programa y quiere que su código use todo el hardware. Conviene leer C o un lenguaje parecido y conocer el procesador y la caché, que están en Arquitectura del computador, y los hilos y los cerrojos, que están en Sistemas operativos. Para la última parte ayuda haber visto una red neuronal entrenarse en Aprendizaje profundo.</p>
+    <p><b>Cómo está hecho.</b> Dos programas recorren el curso: un filtro de desenfoque sobre una foto y una multiplicación de matrices. Empiezan en un solo hilo y se aceleran con la localidad, con hilos, con SIMD, en la GPU y en varias máquinas; cada capítulo mide el tiempo y lo ubica en el modelo *roofline*. Los laboratorios corren en el navegador, con WebGPU donde hay GPU, y las prácticas usan compiladores y herramientas gratuitas en Linux, macOS y Windows, con una pestaña por sistema.</p>
+  </div>
+</section>
+
+<details class="stage" id="temario" open><summary><h2><span class="pn">Empieza aquí</span> Tabla de contenido</h2></summary>
+  <div class="mods">
+    <a class="mod" href="temario.html"><span class="n">≡</span><b>Tabla de contenido</b><p>Cada capítulo con sus secciones y sus laboratorios.</p></a>
+  </div>
+</details>
+
+<details class="stage" id="parte-1" open><summary><h2><span class="pn">Parte 1</span> Por qué y cuánto</h2><span class="cuenta" data-etapa-cuenta="1"></span></summary>
+  <div class="mods">
+    <div class="mod soon" data-id="por-que-paralelo"><span class="n">01</span><b>Por qué todo se volvió paralelo</b><p>El fin de la escala de Dennard, el muro de potencia, la taxonomía de Flynn y los dos programas del curso.</p></div>
+    <div class="mod soon" data-id="leyes-del-rendimiento"><span class="n">02</span><b>Amdahl, Gustafson y el modelo de trabajo y profundidad</b><p>Cuánto acelera un programa: aceleración, eficiencia, escalado fuerte y débil, y el teorema de Brent.</p></div>
+    <div class="mod soon" data-id="memoria-y-localidad"><span class="n">03</span><b>La jerarquía de memoria y el modelo *roofline*</b><p>Localidad, bloques, intensidad aritmética y el modelo *roofline*: por qué casi todo programa espera a la memoria.</p></div>
+  </div>
+</details>
+
+<details class="stage" id="parte-2" open><summary><h2><span class="pn">Parte 2</span> Memoria compartida en la CPU</h2><span class="cuenta" data-etapa-cuenta="2"></span></summary>
+  <div class="mods">
+    <div class="mod soon" data-id="coherencia-y-consistencia"><span class="n">04</span><b>Coherencia de cachés y modelos de memoria</b><p>MESI, la consistencia secuencial de Lamport, TSO, modelos relajados, barreras, atómicos y la falsa compartición.</p></div>
+    <div class="mod soon" data-id="hilos-y-openmp"><span class="n">05</span><b>Hilos y OpenMP: bifurcar y unir</b><p>El modelo *fork-join*, los bucles paralelos, la planificación de iteraciones, las reducciones, las tareas y el robo de trabajo.</p></div>
+    <div class="mod soon" data-id="simd"><span class="n">06</span><b>SIMD: una instrucción, muchos datos</b><p>Registros vectoriales, SSE, AVX y NEON, autovectorización, intrínsecos y la organización de los datos.</p></div>
+    <div class="mod soon" data-id="algoritmos-paralelos"><span class="n">07</span><b>Patrones y algoritmos paralelos</b><p>Mapa, reducción, prefijo (*scan*), plantilla (*stencil*) y ordenamiento paralelo, con su trabajo y su profundidad.</p></div>
+  </div>
+</details>
+
+<details class="stage" id="parte-3" open><summary><h2><span class="pn">Parte 3</span> La GPU</h2><span class="cuenta" data-etapa-cuenta="3"></span></summary>
+  <div class="mods">
+    <div class="mod soon" data-id="gpu-por-dentro"><span class="n">08</span><b>La GPU por dentro</b><p>Multiprocesadores, *warps* y SIMT, divergencia, ocupación y la jerarquía de memoria de la GPU.</p></div>
+    <div class="mod soon" data-id="cuda-y-webgpu"><span class="n">09</span><b>Programar la GPU: CUDA y WebGPU</b><p>*Kernels*, la malla de bloques e hilos, memoria compartida, acceso coalescido y *compute shaders* en WGSL.</p></div>
+    <div class="mod soon" data-id="multiplicacion-de-matrices"><span class="n">10</span><b>Una multiplicación de matrices, optimizada paso a paso</b><p>De la versión ingenua al 80 % del pico de la GPU: bloques en memoria compartida, bloques por registro y núcleos tensoriales.</p></div>
+  </div>
+</details>
+
+<details class="stage" id="parte-4" open><summary><h2><span class="pn">Parte 4</span> Muchas máquinas</h2><span class="cuenta" data-etapa-cuenta="4"></span></summary>
+  <div class="mods">
+    <div class="mod soon" data-id="mpi"><span class="n">11</span><b>Memoria distribuida y MPI</b><p>Paso de mensajes, operaciones colectivas, el *allreduce* en anillo y el modelo de costo de la comunicación.</p></div>
+    <div class="mod soon" data-id="paralelismo-en-ia"><span class="n">12</span><b>Paralelismo en el entrenamiento de modelos de IA</b><p>Paralelismo de datos, de tensores y de *pipeline*, ZeRO y FSDP, precisión mixta y la comunicación entre GPU.</p></div>
+  </div>
+</details>
+
+
+
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Curso abierto de aaramirez.github.io.</span><span>Sitio publicado: <a href="https://github.com/aaramirez/computacion-paralela" target="_blank" rel="noopener">github.com/aaramirez/computacion-paralela</a></span></footer>
+</div>
+<script src="assets/lab.js"></script>
+</body>
+</html>
