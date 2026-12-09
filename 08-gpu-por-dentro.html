@@ -1,0 +1,1672 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>La GPU por dentro · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="gpu-por-dentro">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 08 DE 12</span><h1>La GPU por dentro</h1><p class="lede">Un procesador de unos pocos núcleos veloces gasta su silicio en no esperar. Una GPU gasta el suyo en tener miles de hilos listos para cuando otros esperan. Este capítulo abre la GPU de referencia del curso, la NVIDIA T4: cómo se agrupan sus hilos en warps de 32, qué cuesta un if que los separa, por qué necesita estar llena de trabajo para rendir y cómo es su memoria, hasta los núcleos tensoriales que mueven la IA.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>De los gráficos al cálculo general: la historia de la GPGPU</h2><div class="prose"><p>Dibujar una imagen de 1.920 × 1.080 píxeles, como la foto del curso, exige calcular el color de 2.073.600 píxeles. A 60 imágenes por segundo son más de 124 millones de colores por segundo, y cada uno sale de un programa corto que <b>no depende de los vecinos</b>. Ese trabajo tiene la forma exacta de un mapa del <a href="07-algoritmos-paralelos.html">capítulo 7</a>: millones de cálculos independientes con el mismo programa. El hardware que se construyó para resolverlo no se parece a un procesador común: es una <b>GPU</b> (<i>Graphics Processing Unit</i>, unidad de procesamiento gráfico).</p></div><div class="analogia"><b>Imagínalo así</b><p>Una imprenta que imprime millones de billetes iguales no necesita un artesano brillante: necesita miles de prensas simples que trabajen al mismo tiempo, todas con la misma plancha. Una GPU es esa imprenta. Lo que hacía falta, para usarla con otra cosa que no fueran billetes, era poder cambiar la plancha.</p></div><div class="prose"><p>La historia, en pocas fechas:</p><ul><li><b>1999</b>: NVIDIA vende la GeForce 256 como «la primera GPU»: el procesador gráfico ya hace en el chip la transformación y la iluminación, no solo el relleno de píxeles. El nombre se queda.</li><li><b>2001</b>: con la GeForce 3 llegan los <b>sombreadores programables</b> (<i>shaders</i>): el programador escribe el programa que se aplica a cada vértice y a cada píxel. Por primera vez la GPU ejecuta código del usuario.</li><li><b>Hacia 2002 a 2004</b>: algunos investigadores se dan cuenta de que ese código no tiene por qué dibujar. Guardan sus datos en una textura, dibujan un rectángulo que cubre la pantalla y dejan que el sombreador de píxeles haga la cuenta. Nace la <b>GPGPU</b> (<i>General-Purpose computing on GPUs</i>, cálculo de propósito general en GPU). Era incómodo: todo había que disfrazarlo de gráficos. En 2004, Ian Buck y su grupo de Stanford presentaron Brook, un lenguaje que lo esconde, y Buck pasó después a NVIDIA.</li><li><b>2006 y 2007</b>: la GeForce 8800 (arquitectura Tesla) unifica los procesadores de vértices y de píxeles en un solo tipo de núcleo programable, y NVIDIA publica <b>CUDA</b> (<i>Compute Unified Device Architecture</i>), el modelo de programación del <a href="09-cuda-y-webgpu.html">capítulo 9</a>. El artículo de Lindholm y colegas (2008) describe esa arquitectura y da nombre a su modelo, <b>SIMT</b>, que se verá en la sección 3.</li><li><b>2008</b>: el consorcio Khronos publica OpenCL 1.0, un estándar abierto de la misma idea.</li><li><b>2012</b>: AlexNet gana la competencia ImageNet entrenada en dos tarjetas gráficas de videojuegos, las GeForce GTX 580. Desde entonces la inteligencia artificial (IA) es el gran cliente de las GPU.</li><li><b>2017</b>: la arquitectura Volta agrega los <b>núcleos tensoriales</b> (<i>tensor cores</i>), unidades que multiplican matrices pequeñas (sección 7).</li></ul><p>La arquitectura del computador ya presentó la GPU como acelerador y la matriz sistólica de la <b>TPU</b> (<i>Tensor Processing Unit</i>, unidad de procesamiento de tensores) en el <a href="https://aaramirez.github.io/arquitectura-del-computador/14-multinucleo-y-energia.html" target="_blank" rel="noopener">capítulo 14 de Arquitectura del computador</a>. Aquí se abre la GPU, y se la compara con la <b>CPU</b> (<i>Central Processing Unit</i>, unidad central de procesamiento): cómo está organizada, qué le gusta y qué no.</p></div></section>
+<section><h2>CPU para latencia, GPU para rendimiento: dónde se gasta el silicio</h2><div class="prose"><p>Hay dos maneras de medir qué tan rápido es algo. La <b>latencia</b> (<i>latency</i>) es cuánto tarda una tarea; el <b>rendimiento</b> (<i>throughput</i>) es cuántas tareas termina por segundo. Un taxi minimiza la latencia de un pasajero; un autobús maximiza el rendimiento: tarda más en cada trayecto, pero lleva a cuarenta personas. Un procesador como el Core i7-6700 es un taxi y una GPU es un autobús.</p></div><figure class="fig fig-comparacion" id="08-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 424" style="min-width:780px" role="img" aria-label="Comparación esquemática de una CPU y una GPU. La CPU dedica mucha área a control y cachés en pocos núcleos grandes; el Core i7-6700 tiene 4 núcleos, 8 hilos y una L3 de 8 MiB. La GPU dedica el área a muchas unidades aritméticas simples; la NVIDIA T4 tiene 40 multiprocesadores, hasta 40.960 hilos residentes y una L2 de 4 MiB. Tabla: el pico FP32 pasa de 435,2 GFLOP/s a 8,1 TFLOP/s, 18,6 veces; el ancho de banda de 34,1 a 320 GB/s, 9,4 veces; el punto de quiebre del roofline de 12,75 a 25,3 FLOP por byte; un acierto de L1 tarda 1,2 ns en la CPU y 20 ns en la GPU." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">DOS FORMAS DE GASTAR EL SILICIO (ESQUEMA, SIN ESCALA)</text>
+<rect x="20" y="40" width="400" height="190" rx="8" class="caja"/>
+<text x="220" y="60" class="t t-s t-b" text-anchor="middle">CPU: pocos núcleos grandes, hechos para la latencia</text>
+<rect x="36" y="72" width="88" height="100" rx="6" class="c-red"/>
+<rect x="42" y="78" width="76" height="30" rx="4" class="c-apl"/>
+<text x="80" y="97" class="t t-s" text-anchor="middle">control</text>
+<rect x="42" y="112" width="30" height="18" rx="3" class="c-tra"/>
+<text x="57" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="76" y="112" width="42" height="18" rx="3" class="c-tra"/>
+<text x="97" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="42" y="136" width="76" height="30" rx="4" class="c-fis"/>
+<text x="80" y="155" class="t t-s" text-anchor="middle">caché L1 y L2</text>
+<rect x="132" y="72" width="88" height="100" rx="6" class="c-red"/>
+<rect x="138" y="78" width="76" height="30" rx="4" class="c-apl"/>
+<text x="176" y="97" class="t t-s" text-anchor="middle">control</text>
+<rect x="138" y="112" width="30" height="18" rx="3" class="c-tra"/>
+<text x="153" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="172" y="112" width="42" height="18" rx="3" class="c-tra"/>
+<text x="193" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="138" y="136" width="76" height="30" rx="4" class="c-fis"/>
+<text x="176" y="155" class="t t-s" text-anchor="middle">caché L1 y L2</text>
+<rect x="228" y="72" width="88" height="100" rx="6" class="c-red"/>
+<rect x="234" y="78" width="76" height="30" rx="4" class="c-apl"/>
+<text x="272" y="97" class="t t-s" text-anchor="middle">control</text>
+<rect x="234" y="112" width="30" height="18" rx="3" class="c-tra"/>
+<text x="249" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="268" y="112" width="42" height="18" rx="3" class="c-tra"/>
+<text x="289" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="234" y="136" width="76" height="30" rx="4" class="c-fis"/>
+<text x="272" y="155" class="t t-s" text-anchor="middle">caché L1 y L2</text>
+<rect x="324" y="72" width="88" height="100" rx="6" class="c-red"/>
+<rect x="330" y="78" width="76" height="30" rx="4" class="c-apl"/>
+<text x="368" y="97" class="t t-s" text-anchor="middle">control</text>
+<rect x="330" y="112" width="30" height="18" rx="3" class="c-tra"/>
+<text x="345" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="364" y="112" width="42" height="18" rx="3" class="c-tra"/>
+<text x="385" y="125" class="t t-xs" text-anchor="middle">ALU</text>
+<rect x="330" y="136" width="76" height="30" rx="4" class="c-fis"/>
+<text x="368" y="155" class="t t-s" text-anchor="middle">caché L1 y L2</text>
+<rect x="36" y="180" width="376" height="26" rx="4" class="c-fis"/>
+<text x="224" y="197" class="t t-s" text-anchor="middle">caché L3 compartida de 8 MiB</text>
+<text x="220" y="222" class="t t-s t-m" text-anchor="middle">4 núcleos, 8 hilos a la vez (SMT)</text>
+<rect x="440" y="40" width="400" height="190" rx="8" class="caja"/>
+<text x="640" y="60" class="t t-s t-b" text-anchor="middle">GPU: muchos núcleos simples, hechos para el volumen</text>
+<rect x="456" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="502" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="548" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="594" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="640" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="686" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="732" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="778" y="72" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="456" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="502" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="548" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="594" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="640" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="686" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="732" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="778" y="94" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="456" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="502" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="548" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="594" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="640" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="686" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="732" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="778" y="116" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="456" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="502" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="548" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="594" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="640" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="686" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="732" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="778" y="138" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="456" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="502" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="548" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="594" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="640" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="686" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="732" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="778" y="160" width="40" height="18" rx="3" class="c-tra"/>
+<rect x="456" y="184" width="368" height="22" rx="4" class="c-fis"/>
+<text x="640" y="199" class="t t-s" text-anchor="middle">caché L2 de 4 MiB, compartida</text>
+<text x="640" y="222" class="t t-s t-m" text-anchor="middle">40 multiprocesadores, hasta 40.960 hilos a la vez</text>
+<rect x="20" y="246" width="820" height="168" rx="8" class="caja"/>
+<text x="30" y="268" class="t t-s t-b" text-anchor="start">Magnitud</text>
+<text x="560" y="268" class="t t-s t-b" text-anchor="end">Core i7-6700</text>
+<text x="700" y="268" class="t t-s t-b" text-anchor="end">NVIDIA T4</text>
+<text x="830" y="268" class="t t-s t-b" text-anchor="end">cociente</text>
+<path d="M28 278L832 278" class="ln" style="opacity:.4"/>
+<text x="30" y="292" class="t t-s" text-anchor="start">Pico de cálculo FP32</text>
+<text x="560" y="292" class="t t-s t-mono" text-anchor="end">435,2 GFLOP/s</text>
+<text x="700" y="292" class="t t-s t-mono t-b" text-anchor="end">8,1 TFLOP/s</text>
+<text x="830" y="292" class="t t-s t-m" text-anchor="end">18,6 ×</text>
+<path d="M28 302L832 302" class="ln" style="opacity:.4"/>
+<text x="30" y="316" class="t t-s" text-anchor="start">Ancho de banda de memoria</text>
+<text x="560" y="316" class="t t-s t-mono" text-anchor="end">34,1 GB/s</text>
+<text x="700" y="316" class="t t-s t-mono t-b" text-anchor="end">320 GB/s</text>
+<text x="830" y="316" class="t t-s t-m" text-anchor="end">9,4 ×</text>
+<path d="M28 326L832 326" class="ln" style="opacity:.4"/>
+<text x="30" y="340" class="t t-s" text-anchor="start">Punto de quiebre del roofline</text>
+<text x="560" y="340" class="t t-s t-mono" text-anchor="end">12,75 FLOP/B</text>
+<text x="700" y="340" class="t t-s t-mono t-b" text-anchor="end">25,3 FLOP/B</text>
+<text x="830" y="340" class="t t-s t-m" text-anchor="end">2 ×</text>
+<path d="M28 350L832 350" class="ln" style="opacity:.4"/>
+<text x="30" y="364" class="t t-s" text-anchor="start">Hilos de hardware a la vez</text>
+<text x="560" y="364" class="t t-s t-mono" text-anchor="end">8</text>
+<text x="700" y="364" class="t t-s t-mono t-b" text-anchor="end">40.960</text>
+<text x="830" y="364" class="t t-s t-m" text-anchor="end">5.120 ×</text>
+<path d="M28 374L832 374" class="ln" style="opacity:.4"/>
+<text x="30" y="388" class="t t-s" text-anchor="start">Acierto de L1 (en tiempo)</text>
+<text x="560" y="388" class="t t-s t-mono" text-anchor="end">4 ciclos, 1,2 ns</text>
+<text x="700" y="388" class="t t-s t-mono t-b" text-anchor="end">32 ciclos, 20 ns</text>
+<text x="830" y="388" class="t t-s t-m" text-anchor="end">17 × más lenta</text>
+<text x="30" y="408" class="t t-s t-m" text-anchor="start">Fuentes: datos del equipo de referencia del curso; hoja de datos de la T4 (NVIDIA); latencia de la L1 de la T4 medida por Jia y otros (2019).</text>
+</svg></div><figcaption><b>Dos formas de gastar el silicio (esquema, sin escala).</b> La CPU dedica gran parte de cada núcleo al control (predicción de saltos, ejecución fuera de orden) y a cachés grandes, para que un solo hilo no espere; el i7-6700 tiene 4 núcleos y una L3 de 8 MiB. La GPU llena el chip con unidades aritméticas simples y comparte una caché pequeña; la T4 tiene 40 multiprocesadores. En la tabla, el cociente entre la T4 y el equipo de referencia: 18,6 veces en cálculo, 9,4 veces en ancho de banda, pero 17 veces más lenta en un acierto de caché L1, medido en tiempo.</figcaption></figure><div class="prose"><p>Un núcleo de CPU gasta transistores en <b>no esperar</b>: cachés grandes (la <a href="https://aaramirez.github.io/arquitectura-del-computador/11-jerarquia-de-memoria.html" target="_blank" rel="noopener">jerarquía de memoria</a> de Arquitectura), predicción de saltos y ejecución fuera de orden (el <a href="https://aaramirez.github.io/arquitectura-del-computador/10-paralelismo-de-instrucciones.html" target="_blank" rel="noopener">paralelismo de instrucciones</a>). Eso rinde cuando hay poco paralelismo: el hilo avanza solo, rápido. Una GPU renuncia a casi todo eso. Sus núcleos ejecutan en orden, tienen cachés pequeñas y corren a una frecuencia menor (1,59 GHz en la T4, frente a 3,4 a 4,0 GHz). A cambio, en el mismo chip caben miles de núcleos, y cuando un hilo tiene que esperar a la memoria, <b>la GPU no lo espera: cambia a otro</b>. Su método para tolerar la latencia es el paralelismo, no la caché.</p><p>Los números de la GPU de referencia del curso, la <b>NVIDIA T4</b> (la GPU gratuita de Google Colab, de arquitectura Turing), contra el equipo de referencia, según el informe técnico de Turing, la hoja de datos y los capítulos anteriores. El cálculo se mide en <b>FLOP/s</b> (<i>floating-point operations per second</i>, operaciones de punto flotante por segundo; un GFLOP/s son mil millones y un TFLOP/s, un billón) y en <b>FP32</b>, el formato de punto flotante de 32 bits (<i>single precision</i>, precisión simple):</p><div class="tbl"><table><thead><tr><th>Magnitud</th><th>Core i7-6700</th><th>NVIDIA T4</th><th>Cociente</th></tr></thead><tbody><tr><td>Pico FP32</td><td>435,2 GFLOP/s</td><td>8,1 TFLOP/s</td><td>18,6</td></tr><tr><td>Ancho de banda de memoria</td><td>34,1 GB/s</td><td>320 GB/s</td><td>9,4</td></tr><tr><td>Punto de quiebre del <i>roofline</i></td><td>12,75 FLOP/B</td><td>25,3 FLOP/B</td><td>2</td></tr><tr><td>Hilos de hardware a la vez</td><td>8</td><td>40.960</td><td>5.120</td></tr></tbody></table></div><p>Los 320 GB/s son teóricos, según el informe técnico de Turing (256 bits × 10 Gbit/s); la hoja de datos de marzo de 2019 da 300 GB/s.</p><p>Dos cosas se ven de inmediato. La primera es que la GPU gana mucho más en cálculo (18,6 veces) que en memoria (9,4), así que su punto de quiebre del <i>roofline</i> es más alto: necesita más operaciones por byte para no quedar limitada por la memoria. El filtro con <span class="math">r = 4</span> tiene intensidad de 10,125 FLOP/B y queda por debajo del quiebre de las dos máquinas, de modo que también en la T4 lo limita la memoria: la cota ideal es leer y escribir la foto una vez, 16,6 MB a 320 GB/s, unos 0,052 ms. Es una cota del modelo, no una medición, y no cuenta el viaje de la foto a la GPU que se verá en el capítulo 9. La segunda es el costo: la GPU es 17 veces más lenta que la CPU en un acierto de L1 medido en tiempo (32 ciclos a 1,59 GHz, unos 20 ns, contra 4 ciclos a 3,4 GHz, 1,2 ns). <b>No compite en latencia, compite en volumen.</b></p><p>Eso define lo que le sienta mal: un código con poco paralelismo, con muchos saltos distintos entre hilos vecinos o con accesos a memoria dispersos. El <a href="03-memoria-y-localidad.html">capítulo 3</a> mostró que la localidad es lo primero; en la GPU lo es todavía más.</p></div></section>
+<section><h2>Multiprocesadores (SM), <i>warps</i> de 32 hilos y el modelo SIMT</h2><div class="prose"><p>La T4 se organiza en 40 <b>multiprocesadores de flujo</b> (<i>streaming multiprocessors</i>, <b>SM</b>). Cada SM es un pequeño procesador completo, con sus unidades aritméticas, sus registros, su memoria compartida y sus planificadores. Los 40 comparten una caché L2 de 4 MiB y la memoria global de 16 GB. Según el artículo técnico de Turing, cada SM tiene 64 núcleos FP32, 64 de enteros de 32 bits (INT32), 8 tensoriales y cuatro <b>bloques de procesamiento</b> (<i>processing blocks</i>) con un planificador de instrucciones cada uno, y 96 KB de memoria que se reparte entre caché L1 y memoria compartida.</p></div><figure class="fig fig-esquema" id="08-diagrama-2"><div class="lienzo"><svg viewBox="0 0 870 394" style="min-width:780px" role="img" aria-label="Organización de la NVIDIA T4. A la izquierda el chip: 5 grupos de procesamiento gráfico (GPC) con 4 TPC cada uno y 2 multiprocesadores (SM) por TPC, 40 SM en total, con una caché L2 de 4 MiB, 16 GB de memoria GDDR6 a 320 GB/s y un enlace PCIe 3.0 x16. A la derecha un SM: 4 bloques de procesamiento con un planificador de warps, 16 núcleos FP32, 16 INT32, 2 tensoriales y un archivo de registros de 64 KB cada uno, y 96 KB de memoria compartida y caché L1 en común. Un SM suma 64 núcleos FP32 y 256 KB de registros." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">LA NVIDIA T4: 40 MULTIPROCESADORES (SM) Y UNO POR DENTRO</text>
+<rect x="20" y="38" width="330" height="300" rx="8" class="caja"/>
+<text x="185" y="58" class="t t-s t-b" text-anchor="middle">La GPU (chip TU104 de la T4)</text>
+<rect x="30" y="70" width="58" height="134" rx="5" class="c-red"/>
+<text x="59" y="84" class="t t-xs" text-anchor="middle">GPC 1</text>
+<rect x="35" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="61" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="35" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="61" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="35" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="61" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="35" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="61" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="93" y="70" width="58" height="134" rx="5" class="c-red"/>
+<text x="122" y="84" class="t t-xs" text-anchor="middle">GPC 2</text>
+<rect x="98" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="124" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="98" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="124" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="98" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="124" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="98" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="124" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="156" y="70" width="58" height="134" rx="5" class="c-red"/>
+<text x="185" y="84" class="t t-xs" text-anchor="middle">GPC 3</text>
+<rect x="161" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="187" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="161" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="187" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="161" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="187" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="161" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="187" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="219" y="70" width="58" height="134" rx="5" class="c-red"/>
+<text x="248" y="84" class="t t-xs" text-anchor="middle">GPC 4</text>
+<rect x="224" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="250" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="224" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="250" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="224" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="250" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="224" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="250" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="282" y="70" width="58" height="134" rx="5" class="c-red"/>
+<text x="311" y="84" class="t t-xs" text-anchor="middle">GPC 5</text>
+<rect x="287" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="313" y="92" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="287" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="313" y="119" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="287" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="313" y="146" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="287" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<rect x="313" y="173" width="22" height="22" rx="3" class="c-tra"/>
+<text x="185" y="220" class="t t-s" text-anchor="middle">5 GPC × 4 TPC × 2 SM = 40 SM (cuadros violeta)</text>
+<rect x="30" y="232" width="310" height="26" rx="4" class="c-fis"/>
+<text x="185" y="249" class="t t-s" text-anchor="middle">caché L2 de 4 MiB, compartida por todos</text>
+<rect x="30" y="266" width="310" height="26" rx="4" class="c-apl"/>
+<text x="185" y="283" class="t t-s" text-anchor="middle">16 GB GDDR6, 256 bits, 320 GB/s</text>
+<rect x="30" y="300" width="310" height="26" rx="4" class="caja"/>
+<text x="185" y="317" class="t t-s" text-anchor="middle">PCIe 3.0 x16 hacia la CPU</text>
+<rect x="380" y="38" width="470" height="300" rx="8" class="caja"/>
+<text x="615" y="58" class="t t-s t-b" text-anchor="middle">Un SM de la T4 (arquitectura Turing)</text>
+<rect x="392" y="70" width="216" height="104" rx="6" class="c-tra"/>
+<text x="500" y="85" class="t t-xs" text-anchor="middle">bloque de procesamiento 1</text>
+<rect x="400" y="92" width="200" height="18" rx="3" class="c-apl"/>
+<text x="500" y="105" class="t t-s" text-anchor="middle">1 planificador de warps</text>
+<rect x="400" y="114" width="98" height="18" rx="3" class="c-enl"/>
+<text x="449" y="127" class="t t-s" text-anchor="middle">16 FP32</text>
+<rect x="502" y="114" width="98" height="18" rx="3" class="c-enl"/>
+<text x="551" y="127" class="t t-s" text-anchor="middle">16 INT32</text>
+<rect x="400" y="136" width="98" height="18" rx="3" class="c-fis"/>
+<text x="449" y="149" class="t t-s" text-anchor="middle">2 tensoriales</text>
+<rect x="502" y="136" width="98" height="18" rx="3" class="c-red"/>
+<text x="551" y="149" class="t t-s" text-anchor="middle">registros 64 KB</text>
+<text x="500" y="168" class="t t-s" text-anchor="middle"></text>
+<rect x="618" y="70" width="216" height="104" rx="6" class="c-tra"/>
+<text x="726" y="85" class="t t-xs" text-anchor="middle">bloque de procesamiento 2</text>
+<rect x="626" y="92" width="200" height="18" rx="3" class="c-apl"/>
+<text x="726" y="105" class="t t-s" text-anchor="middle">1 planificador de warps</text>
+<rect x="626" y="114" width="98" height="18" rx="3" class="c-enl"/>
+<text x="675" y="127" class="t t-s" text-anchor="middle">16 FP32</text>
+<rect x="728" y="114" width="98" height="18" rx="3" class="c-enl"/>
+<text x="777" y="127" class="t t-s" text-anchor="middle">16 INT32</text>
+<rect x="626" y="136" width="98" height="18" rx="3" class="c-fis"/>
+<text x="675" y="149" class="t t-s" text-anchor="middle">2 tensoriales</text>
+<rect x="728" y="136" width="98" height="18" rx="3" class="c-red"/>
+<text x="777" y="149" class="t t-s" text-anchor="middle">registros 64 KB</text>
+<text x="726" y="168" class="t t-s" text-anchor="middle"></text>
+<rect x="392" y="182" width="216" height="104" rx="6" class="c-tra"/>
+<text x="500" y="197" class="t t-xs" text-anchor="middle">bloque de procesamiento 3</text>
+<rect x="400" y="204" width="200" height="18" rx="3" class="c-apl"/>
+<text x="500" y="217" class="t t-s" text-anchor="middle">1 planificador de warps</text>
+<rect x="400" y="226" width="98" height="18" rx="3" class="c-enl"/>
+<text x="449" y="239" class="t t-s" text-anchor="middle">16 FP32</text>
+<rect x="502" y="226" width="98" height="18" rx="3" class="c-enl"/>
+<text x="551" y="239" class="t t-s" text-anchor="middle">16 INT32</text>
+<rect x="400" y="248" width="98" height="18" rx="3" class="c-fis"/>
+<text x="449" y="261" class="t t-s" text-anchor="middle">2 tensoriales</text>
+<rect x="502" y="248" width="98" height="18" rx="3" class="c-red"/>
+<text x="551" y="261" class="t t-s" text-anchor="middle">registros 64 KB</text>
+<text x="500" y="280" class="t t-s" text-anchor="middle"></text>
+<rect x="618" y="182" width="216" height="104" rx="6" class="c-tra"/>
+<text x="726" y="197" class="t t-xs" text-anchor="middle">bloque de procesamiento 4</text>
+<rect x="626" y="204" width="200" height="18" rx="3" class="c-apl"/>
+<text x="726" y="217" class="t t-s" text-anchor="middle">1 planificador de warps</text>
+<rect x="626" y="226" width="98" height="18" rx="3" class="c-enl"/>
+<text x="675" y="239" class="t t-s" text-anchor="middle">16 FP32</text>
+<rect x="728" y="226" width="98" height="18" rx="3" class="c-enl"/>
+<text x="777" y="239" class="t t-s" text-anchor="middle">16 INT32</text>
+<rect x="626" y="248" width="98" height="18" rx="3" class="c-fis"/>
+<text x="675" y="261" class="t t-s" text-anchor="middle">2 tensoriales</text>
+<rect x="728" y="248" width="98" height="18" rx="3" class="c-red"/>
+<text x="777" y="261" class="t t-s" text-anchor="middle">registros 64 KB</text>
+<text x="726" y="280" class="t t-s" text-anchor="middle"></text>
+<rect x="392" y="294" width="446" height="34" rx="5" class="c-fis"/>
+<text x="615" y="308" class="t t-s t-b" text-anchor="middle">memoria compartida y caché L1: 96 KB en total</text>
+<text x="615" y="322" class="t t-s" text-anchor="middle">como compartida, hasta 64 KB (el resto, caché L1)</text>
+<text x="20" y="360" class="t t-s" text-anchor="start">Un SM suma 64 núcleos FP32, 64 INT32, 8 núcleos tensoriales y 256 KB de registros. 40 SM × 64 = 2.560 núcleos CUDA y 40 × 8 = 320 núcleos tensoriales.</text>
+<text x="20" y="378" class="t t-s" text-anchor="start">Pico FP32: 2.560 núcleos × 2 operaciones (multiplicar y sumar) × 1,59 GHz = 8,1 TFLOP/s.</text>
+</svg></div><figcaption><b>La T4 y uno de sus 40 SM.</b> A la izquierda, el chip: 5 grupos de procesamiento (GPC, <i>Graphics Processing Clusters</i>) de 4 pares de SM, la caché L2, la memoria GDDR6 (<i>Graphics Double Data Rate 6</i>, memoria de gráficos de doble tasa) de 320 GB/s y el enlace PCIe (<i>PCI Express</i>, el bus de expansión) hacia la CPU. A la derecha, un SM: cuatro bloques de procesamiento, cada uno con un planificador de <i>warps</i>, 16 núcleos FP32, 16 INT32, 2 núcleos tensoriales y 64 KB de registros, y debajo la memoria que comparten los cuatro. Las sumas: 64 núcleos FP32 por SM × 40 SM = 2.560 núcleos CUDA, y 2 × 4 × 40 = 320 tensoriales.</figcaption></figure><div class="prose"><p>El pico de la hoja de datos sale de multiplicar: 2.560 núcleos × 2 operaciones por ciclo (una multiplicación con suma, <b>FMA</b>, <i>Fused Multiply-Add</i>) × 1,59 GHz (la frecuencia máxima o de <i>boost</i>) = 8,14 TFLOP/s. Es un pico: exige que todos los núcleos tengan una instrucción lista en cada ciclo.</p><p>Cómo llega el trabajo a esos núcleos lo define una jerarquía de hilos, que el capítulo 9 usa en el código:</p><ul><li>Un lanzamiento (un <i>kernel</i>) crea una <b>malla</b> (<i>grid</i>) de <b>bloques de hilos</b> (<i>thread blocks</i>).</li><li>Cada bloque se asigna entero a <b>un solo SM</b> y se queda allí hasta que termina. Un SM puede alojar varios bloques a la vez, si le caben sus recursos. Los bloques no pueden esperarse unos a otros: se ejecutan en cualquier orden, en cualquier SM.</li><li>Dentro del SM, los hilos de un bloque se agrupan por su número, de 32 en 32, en <b>warps</b> (el nombre viene de la tejeduría: la urdimbre es el conjunto de hilos paralelos de un telar). El <b>warp</b> es la unidad de planificación: el planificador no elige un hilo, elige un warp, y le emite una instrucción.</li></ul></div><figure class="fig fig-esquema" id="08-diagrama-3"><div class="lienzo"><svg viewBox="0 0 870 340" style="min-width:780px" role="img" aria-label="Jerarquía de hilos de un lanzamiento en la GPU. Arriba a la izquierda, la malla de 24 bloques, con uno resaltado; cada bloque se asigna a un solo SM. A la derecha, un bloque de 128 hilos dividido en 4 warps de 32 hilos consecutivos, del 0 al 127. Abajo, un warp: una sola instrucción llega a sus 32 carriles, numerados de 0 a 31, cada uno con sus propios registros. A la derecha, las fórmulas del índice global, del warp y del carril." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a08d3-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">DE LA MALLA AL HILO: BLOQUES, WARPS Y CARRILES</text>
+<text x="20" y="52" class="t t-s t-b" text-anchor="start">Malla (grid): los bloques de un lanzamiento</text>
+<rect x="20" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="40" y="80" class="t t-s t-m" text-anchor="middle">0</text>
+<rect x="64" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="84" y="80" class="t t-s t-m" text-anchor="middle">1</text>
+<rect x="108" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="128" y="80" class="t t-s t-m" text-anchor="middle">2</text>
+<rect x="152" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="172" y="80" class="t t-s t-m" text-anchor="middle">3</text>
+<rect x="196" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="216" y="80" class="t t-s t-m" text-anchor="middle">4</text>
+<rect x="240" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="260" y="80" class="t t-s t-m" text-anchor="middle">5</text>
+<rect x="284" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="304" y="80" class="t t-s t-m" text-anchor="middle">6</text>
+<rect x="328" y="62" width="40" height="28" rx="4" class="caja"/>
+<text x="348" y="80" class="t t-s t-m" text-anchor="middle">7</text>
+<rect x="20" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="40" y="112" class="t t-s t-m" text-anchor="middle">8</text>
+<rect x="64" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="84" y="112" class="t t-s t-m" text-anchor="middle">9</text>
+<rect x="108" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="128" y="112" class="t t-s t-m" text-anchor="middle">10</text>
+<rect x="152" y="94" width="40" height="28" rx="4" class="c-fis"/>
+<text x="172" y="112" class="t t-s t-b" text-anchor="middle">11</text>
+<rect x="196" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="216" y="112" class="t t-s t-m" text-anchor="middle">12</text>
+<rect x="240" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="260" y="112" class="t t-s t-m" text-anchor="middle">13</text>
+<rect x="284" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="304" y="112" class="t t-s t-m" text-anchor="middle">14</text>
+<rect x="328" y="94" width="40" height="28" rx="4" class="caja"/>
+<text x="348" y="112" class="t t-s t-m" text-anchor="middle">15</text>
+<rect x="20" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="40" y="144" class="t t-s t-m" text-anchor="middle">16</text>
+<rect x="64" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="84" y="144" class="t t-s t-m" text-anchor="middle">17</text>
+<rect x="108" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="128" y="144" class="t t-s t-m" text-anchor="middle">18</text>
+<rect x="152" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="172" y="144" class="t t-s t-m" text-anchor="middle">19</text>
+<rect x="196" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="216" y="144" class="t t-s t-m" text-anchor="middle">20</text>
+<rect x="240" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="260" y="144" class="t t-s t-m" text-anchor="middle">21</text>
+<rect x="284" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="304" y="144" class="t t-s t-m" text-anchor="middle">22</text>
+<rect x="328" y="126" width="40" height="28" rx="4" class="caja"/>
+<text x="348" y="144" class="t t-s t-m" text-anchor="middle">23</text>
+<text x="20" y="172" class="t t-s t-m" text-anchor="start">cada bloque va a un solo SM y se queda allí hasta terminar</text>
+<text x="420" y="52" class="t t-s t-b" text-anchor="start">Un bloque de 128 hilos = 4 warps de 32</text>
+<text x="412" y="77" class="t t-s t-b" text-anchor="end">warp 0</text>
+<rect x="420" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="430" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="440" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="450" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="460" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="470" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="480" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="490" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="500" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="510" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="520" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="530" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="540" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="550" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="560" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="570" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="580" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="590" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="600" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="610" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="620" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="630" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="640" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="650" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="660" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="670" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="680" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="690" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="700" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="710" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="720" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<rect x="730" y="62" width="9" height="24" rx="2" class="c-tra"/>
+<text x="746" y="78" class="t t-s t-m" text-anchor="start">hilos 0 a 31</text>
+<text x="412" y="107" class="t t-s t-b" text-anchor="end">warp 1</text>
+<rect x="420" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="430" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="440" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="450" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="460" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="470" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="480" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="490" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="500" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="510" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="520" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="530" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="540" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="550" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="560" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="570" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="580" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="590" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="600" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="610" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="620" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="630" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="640" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="650" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="660" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="670" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="680" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="690" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="700" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="710" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="720" y="92" width="9" height="24" rx="2" class="c-red"/>
+<rect x="730" y="92" width="9" height="24" rx="2" class="c-red"/>
+<text x="746" y="108" class="t t-s t-m" text-anchor="start">hilos 32 a 63</text>
+<text x="412" y="137" class="t t-s t-b" text-anchor="end">warp 2</text>
+<rect x="420" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="430" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="440" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="450" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="460" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="470" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="480" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="490" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="500" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="510" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="520" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="530" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="540" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="550" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="560" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="570" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="580" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="590" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="600" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="610" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="620" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="630" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="640" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="650" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="660" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="670" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="680" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="690" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="700" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="710" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="720" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<rect x="730" y="122" width="9" height="24" rx="2" class="c-enl"/>
+<text x="746" y="138" class="t t-s t-m" text-anchor="start">hilos 64 a 95</text>
+<text x="412" y="167" class="t t-s t-b" text-anchor="end">warp 3</text>
+<rect x="420" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="430" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="440" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="450" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="460" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="470" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="480" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="490" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="500" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="510" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="520" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="530" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="540" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="550" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="560" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="570" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="580" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="590" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="600" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="610" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="620" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="630" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="640" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="650" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="660" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="670" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="680" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="690" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="700" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="710" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="720" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<rect x="730" y="152" width="9" height="24" rx="2" class="c-apl"/>
+<text x="746" y="168" class="t t-s t-m" text-anchor="start">hilos 96 a 127</text>
+<text x="20" y="214" class="t t-s t-b" text-anchor="start">Un warp: 32 carriles que reciben la misma instrucción</text>
+<rect x="20" y="226" width="560" height="30" rx="5" class="c-red"/>
+<text x="300" y="246" class="t t-s t-mono t-b" text-anchor="middle">una instrucción: fadd r3, r1, r2</text>
+<path d="M29.0 256L29.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="22.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="29.5" y="296" class="t t-xs t-mono" text-anchor="middle">0</text>
+<path d="M46.5 256L46.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="39.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="47.0" y="296" class="t t-xs t-mono" text-anchor="middle">1</text>
+<path d="M64.0 256L64.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="57.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="64.5" y="296" class="t t-xs t-mono" text-anchor="middle">2</text>
+<path d="M81.5 256L81.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="74.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="82.0" y="296" class="t t-xs t-mono" text-anchor="middle">3</text>
+<path d="M99.0 256L99.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="92.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="99.5" y="296" class="t t-xs t-mono" text-anchor="middle">4</text>
+<path d="M116.5 256L116.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="109.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="117.0" y="296" class="t t-xs t-mono" text-anchor="middle">5</text>
+<path d="M134.0 256L134.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="127.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="134.5" y="296" class="t t-xs t-mono" text-anchor="middle">6</text>
+<path d="M151.5 256L151.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="144.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="152.0" y="296" class="t t-xs t-mono" text-anchor="middle">7</text>
+<path d="M169.0 256L169.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="162.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="169.5" y="296" class="t t-xs t-mono" text-anchor="middle">8</text>
+<path d="M186.5 256L186.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="179.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="187.0" y="296" class="t t-xs t-mono" text-anchor="middle">9</text>
+<path d="M204.0 256L204.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="197.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="204.5" y="296" class="t t-xs t-mono" text-anchor="middle">10</text>
+<path d="M221.5 256L221.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="214.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="222.0" y="296" class="t t-xs t-mono" text-anchor="middle">11</text>
+<path d="M239.0 256L239.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="232.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="239.5" y="296" class="t t-xs t-mono" text-anchor="middle">12</text>
+<path d="M256.5 256L256.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="249.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="257.0" y="296" class="t t-xs t-mono" text-anchor="middle">13</text>
+<path d="M274.0 256L274.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="267.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="274.5" y="296" class="t t-xs t-mono" text-anchor="middle">14</text>
+<path d="M291.5 256L291.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="284.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="292.0" y="296" class="t t-xs t-mono" text-anchor="middle">15</text>
+<path d="M309.0 256L309.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="302.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="309.5" y="296" class="t t-xs t-mono" text-anchor="middle">16</text>
+<path d="M326.5 256L326.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="319.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="327.0" y="296" class="t t-xs t-mono" text-anchor="middle">17</text>
+<path d="M344.0 256L344.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="337.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="344.5" y="296" class="t t-xs t-mono" text-anchor="middle">18</text>
+<path d="M361.5 256L361.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="354.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="362.0" y="296" class="t t-xs t-mono" text-anchor="middle">19</text>
+<path d="M379.0 256L379.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="372.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="379.5" y="296" class="t t-xs t-mono" text-anchor="middle">20</text>
+<path d="M396.5 256L396.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="389.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="397.0" y="296" class="t t-xs t-mono" text-anchor="middle">21</text>
+<path d="M414.0 256L414.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="407.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="414.5" y="296" class="t t-xs t-mono" text-anchor="middle">22</text>
+<path d="M431.5 256L431.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="424.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="432.0" y="296" class="t t-xs t-mono" text-anchor="middle">23</text>
+<path d="M449.0 256L449.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="442.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="449.5" y="296" class="t t-xs t-mono" text-anchor="middle">24</text>
+<path d="M466.5 256L466.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="459.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="467.0" y="296" class="t t-xs t-mono" text-anchor="middle">25</text>
+<path d="M484.0 256L484.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="477.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="484.5" y="296" class="t t-xs t-mono" text-anchor="middle">26</text>
+<path d="M501.5 256L501.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="494.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="502.0" y="296" class="t t-xs t-mono" text-anchor="middle">27</text>
+<path d="M519.0 256L519.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="512.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="519.5" y="296" class="t t-xs t-mono" text-anchor="middle">28</text>
+<path d="M536.5 256L536.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="529.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="537.0" y="296" class="t t-xs t-mono" text-anchor="middle">29</text>
+<path d="M554.0 256L554.0 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="547.0" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="554.5" y="296" class="t t-xs t-mono" text-anchor="middle">30</text>
+<path d="M571.5 256L571.5 276" class="ln s-red" style="stroke-width:1.2" marker-end="url(#a08d3-r)"/>
+<rect x="564.5" y="278" width="15" height="26" rx="2" class="c-red"/>
+<text x="572.0" y="296" class="t t-xs t-mono" text-anchor="middle">31</text>
+<text x="300" y="322" class="t t-s t-m" text-anchor="middle">carril 0 a 31: cada uno con sus registros y sus datos (el hilo de índice 32·w + carril)</text>
+<rect x="620" y="214" width="230" height="108" rx="6" class="caja"/>
+<text x="632" y="234" class="t t-s t-b" text-anchor="start">En el código del kernel:</text>
+<text x="632" y="254" class="t t-s t-mono" text-anchor="start">i = blockIdx.x*blockDim.x</text>
+<text x="632" y="270" class="t t-s t-mono" text-anchor="start">    + threadIdx.x</text>
+<text x="632" y="290" class="t t-s t-mono" text-anchor="start">warp  = threadIdx.x / 32</text>
+<text x="632" y="306" class="t t-s t-mono" text-anchor="start">carril = threadIdx.x % 32</text>
+</svg></div><figcaption><b>De la malla al hilo.</b> Arriba a la izquierda, una malla de 24 bloques; cada uno va a un SM. A la derecha, un bloque de 128 hilos, dividido en 4 warps de 32 hilos consecutivos. Abajo, un warp: una sola instrucción, <code>fadd</code>, llega a sus 32 carriles a la vez, y cada carril la aplica a sus propios registros. En el código del <i>kernel</i>, el warp de un hilo es <code>threadIdx.x / 32</code> y su carril, <code>threadIdx.x % 32</code>.</figcaption></figure><div class="prose"><p>Un warp ejecuta una sola instrucción a la vez para sus 32 hilos, en los 32 <b>carriles</b> (<i>lanes</i>). Ese es el modelo <b>SIMT</b> (<i>Single Instruction, Multiple Threads</i>, una instrucción, muchos hilos). Se parece al <b>SIMD</b> (<i>Single Instruction, Multiple Data</i>, una instrucción, muchos datos) del <a href="06-simd.html">capítulo 6</a> y no es lo mismo:</p><ul><li>En SIMD, el programador (o el compilador) escribe sobre un <b>vector</b> de ancho explícito y maneja las máscaras. En SIMT escribe el programa de <b>un solo hilo</b>, con su <code>if</code> y su bucle, como si los hilos fueran independientes. El hardware es quien agrupa 32 hilos y reparte la instrucción.</li><li>Cada hilo tiene sus propios registros y, desde la arquitectura Volta (2017), su propio contador de programa. Por eso los hilos de un warp <b>pueden tomar caminos distintos</b>, a un costo que es el tema de la sección siguiente.</li><li>El tamaño del warp (32 en todas las GPU de NVIDIA hasta hoy) no se ve en el código, pero decide el rendimiento: de él depende qué hilos pagan juntos un <code>if</code> o un acceso a memoria.</li></ul><p>Otra decisión de diseño importa mucho: los registros de todos los hilos residentes viven en el chip durante toda su ejecución. Un SM de la T4 tiene 64 K registros de 32 bits (256 KB) y los 40 SM, 10 MiB, <b>más que la caché L2</b>. Cambiar de un warp a otro no cuesta nada: no hay que guardar ni restaurar nada, porque cada hilo ya tiene sus registros. Es lo que hace posible esconder la latencia, como se verá en la sección 5.</p></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Pide una GPU gratuita en Google Colab y compara con la ficha de la T4</h3></div><p>Vas a abrir un cuaderno en Google Colab, pedirle una GPU y consultarle sus propiedades. Colab pide una cuenta de Google y no garantiza qué GPU asigna: con el plan gratuito suele ser una T4, y si te toca otra, la tabla de la ficha cambia, pero el ejercicio sirve igual. No instalas nada en tu equipo.</p><ol class="steps"><li><span>Entra en colab.research.google.com y crea un cuaderno nuevo.</span></li><li><span>En el menú <i>Entorno de ejecución</i> (<i>Runtime</i>), elige <i>Cambiar tipo de entorno de ejecución</i> y escoge la GPU disponible (por ejemplo, T4). Los nombres del menú pueden variar un poco.</span></li><li><span>En una celda, escribe y ejecuta:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">!nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="4" style="counter-reset:st 3"><li><span>En otra celda, escribe y ejecuta:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import torch</span>
+<span class="ln">p = torch.cuda.get_device_properties(0)</span>
+<span class="ln">print(p.name, "| capacidad de cómputo", p.major, p.minor)</span>
+<span class="ln">print("SM:", p.multi_processor_count, "| memoria:", round(p.total_memory / 2**30, 1), "GiB")</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><b>Qué observar:</b> en una T4, el nombre es «Tesla T4», la capacidad de cómputo 7,5 y los multiprocesadores, 40: justo los 40 SM de la figura. <code>nvidia-smi</code> informa unos 15.360 MiB de memoria, no los 16 GB de la ficha: parte queda reservada, y además la ficha cuenta en GB y la herramienta en MiB. Multiplica los SM por 64: 2.560 núcleos CUDA. Si te asignaron otra GPU, compara su número de SM con el de la T4.</p></div></section>
+<section><h2>Divergencia: cuando un <code>if</code> parte el <i>warp</i></h2><div class="prose"><p>Si los 32 hilos de un warp comparten una instrucción, ¿qué pasa en un <code>if</code> en el que unos hilos entran y otros no? La respuesta es la <b>divergencia de ramas</b> (<i>branch divergence</i>): el warp ejecuta <b>las dos ramas, una detrás de la otra</b>. En cada pasada, los carriles cuyo hilo no tomó esa rama quedan apagados por una <b>máscara</b>, la misma idea de las máscaras de SIMD. Al terminar, el warp se <b>reconverge</b> y sigue junto.</p></div><figure class="fig fig-flujo" id="08-diagrama-4"><div class="lienzo"><svg viewBox="0 0 870 346" style="min-width:780px" role="img" aria-label="Dos casos de un if con una ruta A de 4 instrucciones y una ruta B de 3. Caso A: la condición t módulo 2 igual a 0 separa los carriles pares de los impares dentro del mismo warp; el warp ejecuta primero la ruta A con los carriles pares activos y luego la ruta B con los impares, 7 instrucciones con la mitad de los carriles útiles en cada una. Caso B: la condición t menor que 32, en un bloque de 64 hilos, coincide con la frontera entre warps; el warp 0 ejecuta solo la ruta A y el warp 1 solo la ruta B, con todos los carriles útiles." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">DIVERGENCIA: UN if QUE PARTE EL WARP FRENTE A UNO ALINEADO CON EL WARP</text>
+<text x="20" y="52" class="t t-s t-b" text-anchor="start">Caso A:  if (t % 2 == 0) { ruta A } else { ruta B }      (t = threadIdx.x)</text>
+<text x="418" y="70" class="t t-s t-m" text-anchor="middle">los 32 carriles del warp</text>
+<text x="138.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">0</text>
+<text x="156.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">1</text>
+<text x="174.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">2</text>
+<text x="192.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">3</text>
+<text x="210.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">4</text>
+<text x="228.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">5</text>
+<text x="246.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">6</text>
+<text x="264.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">7</text>
+<text x="282.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">8</text>
+<text x="300.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">9</text>
+<text x="318.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">10</text>
+<text x="336.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">11</text>
+<text x="354.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">12</text>
+<text x="372.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">13</text>
+<text x="390.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">14</text>
+<text x="408.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">15</text>
+<text x="426.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">16</text>
+<text x="444.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">17</text>
+<text x="462.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">18</text>
+<text x="480.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">19</text>
+<text x="498.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">20</text>
+<text x="516.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">21</text>
+<text x="534.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">22</text>
+<text x="552.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">23</text>
+<text x="570.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">24</text>
+<text x="588.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">25</text>
+<text x="606.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">26</text>
+<text x="624.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">27</text>
+<text x="642.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">28</text>
+<text x="660.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">29</text>
+<text x="678.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">30</text>
+<text x="696.0" y="84" class="t t-xs t-m t-mono" text-anchor="middle">31</text>
+<text x="20" y="109" class="t t-s" text-anchor="start">pasada 1: ruta A</text>
+<rect x="130" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="148" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="166" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="184" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="202" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="220" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="238" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="256" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="274" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="292" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="310" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="328" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="346" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="364" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="382" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="400" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="418" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="436" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="454" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="472" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="490" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="508" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="526" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="544" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="562" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="580" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="598" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="616" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="634" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="652" y="92" width="16" height="26" rx="2" class="caja"/>
+<rect x="670" y="92" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="688" y="92" width="16" height="26" rx="2" class="caja"/>
+<text x="716" y="109" class="t t-s t-m" text-anchor="start">4 instrucciones</text>
+<text x="20" y="143" class="t t-s" text-anchor="start">pasada 2: ruta B</text>
+<rect x="130" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="148" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="166" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="184" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="202" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="220" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="238" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="256" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="274" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="292" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="310" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="328" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="346" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="364" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="382" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="400" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="418" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="436" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="454" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="472" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="490" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="508" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="526" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="544" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="562" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="580" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="598" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="616" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="634" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="652" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="670" y="126" width="16" height="26" rx="2" class="caja"/>
+<rect x="688" y="126" width="16" height="26" rx="2" class="c-apl"/>
+<text x="716" y="143" class="t t-s t-m" text-anchor="start">3 instrucciones</text>
+<text x="20" y="172" class="t t-s" text-anchor="start">El warp emite 4 + 3 = 7 instrucciones: en cada una trabaja la mitad de los carriles (eficiencia del 50 %).</text>
+<path d="M20 192L850 192" class="ln ln-d" />
+<text x="20" y="214" class="t t-s t-b" text-anchor="start">Caso B:  if (t &lt; 32) { ruta A } else { ruta B }      en un bloque de 64 hilos: el warp 0 tiene t de 0 a 31 y el warp 1, de 32 a 63</text>
+<text x="20" y="245" class="t t-s" text-anchor="start">warp 0: solo ruta A</text>
+<rect x="130" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="148" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="166" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="184" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="202" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="220" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="238" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="256" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="274" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="292" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="310" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="328" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="346" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="364" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="382" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="400" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="418" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="436" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="454" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="472" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="490" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="508" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="526" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="544" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="562" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="580" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="598" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="616" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="634" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="652" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="670" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<rect x="688" y="228" width="16" height="26" rx="2" class="c-tra"/>
+<text x="716" y="245" class="t t-s t-m" text-anchor="start">4 instrucciones</text>
+<text x="20" y="279" class="t t-s" text-anchor="start">warp 1: solo ruta B</text>
+<rect x="130" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="148" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="166" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="184" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="202" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="220" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="238" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="256" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="274" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="292" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="310" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="328" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="346" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="364" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="382" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="400" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="418" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="436" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="454" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="472" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="490" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="508" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="526" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="544" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="562" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="580" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="598" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="616" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="634" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="652" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="670" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<rect x="688" y="262" width="16" height="26" rx="2" class="c-apl"/>
+<text x="716" y="279" class="t t-s t-m" text-anchor="start">3 instrucciones</text>
+<text x="20" y="308" class="t t-s" text-anchor="start">Cada warp sigue un solo camino: 4 y 3 instrucciones, todos los carriles útiles (eficiencia del 100 %).</text>
+<text x="20" y="328" class="t t-s t-m" text-anchor="start">La condición también depende de qué hilo es, pero su frontera coincide con la del warp: no hay divergencia.</text>
+</svg></div><figcaption><b>Un <code>if</code> que parte el warp frente a uno alineado con el warp.</b> Caso A, <code>t % 2 == 0</code> con una ruta A de 4 instrucciones y una B de 3: los carriles pares toman A y los impares B. El warp emite primero A con los pares encendidos y después B con los impares, 7 instrucciones con la mitad de los carriles útiles en cada una. Caso B, <code>t &lt; 32</code> en un bloque de 64 hilos: el warp 0 entero toma A y el warp 1 entero toma B, y cada uno emite una sola ruta, con todos sus carriles útiles.</figcaption></figure><div class="prose"><p>El costo es concreto. Con una ruta A de <span class="math">a</span> instrucciones y una ruta B de <span class="math">b</span>, un warp que diverge emite <span class="math">a + b</span> instrucciones en lugar de <span class="math">\max(a, b)</span>, y su eficiencia es la fracción de carriles que trabajan en cada una. Si los hilos se reparten mitad y mitad, la eficiencia es del 50 %. Lo importante es <b>dónde</b> cae la frontera:</p><ul><li><b>Entre warps, no cuesta nada.</b> Si la condición es <code>t &lt; 32</code>, el warp 0 va entero por una rama y el warp 1 por la otra: cada uno ejecuta un solo camino y los planificadores de distintos warps son independientes.</li><li><b>Dentro de un warp, paga las dos ramas.</b> Con <code>t % 2 == 0</code>, todos los warps divergen. Con <code>t &lt; 48</code>, solo diverge el warp 1 (sus hilos 32 a 47 van por una rama y 48 a 63 por la otra).</li></ul></div><div class="lab" id="08-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Divergencia: escribe la condición de un <code>if</code> y mira qué carriles del <i>warp</i> trabajan en cada rama</h3></div><p class="hint">Escribe una condición con <code>t</code>, el índice del hilo en el bloque (hay 128 hilos, 4 warps), o usa los botones. Cada fila es un warp y cada casilla, un carril: violeta toma la ruta A y rosa la B. Con <code>t % 2 == 0</code> los 4 warps divergen y la eficiencia es del 50 %. Con <code>t &lt; 32</code> ninguno diverge. Prueba <code>t &lt; 48</code>, <code>t % 32 &lt; 16</code> y <code>(t / 32 | 0) % 2 == 0</code>, y cambia el número de instrucciones de las rutas.</p><style>
+[id="08-lab-2"] .c08b-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="08-lab-2"] .c08b-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="08-lab-2"] .c08b-svg .m{fill:var(--muted)}
+[id="08-lab-2"] .c08b-in{font:500 .95rem var(--f-mono);padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;box-sizing:border-box}
+</style>
+<div class="opciones">
+  <label>Condición del if (con t, el índice del hilo en el bloque)<input class="c08b-in" id="c08b-cond" type="text" value="t % 2 == 0" spellcheck="false" autocomplete="off"></label>
+  <label>Instrucciones de la ruta A<input class="c08b-in" id="c08b-a" type="number" min="1" max="50" value="4"></label>
+  <label>Instrucciones de la ruta B<input class="c08b-in" id="c08b-b" type="number" min="1" max="50" value="3"></label>
+</div>
+<div class="btns" role="group" aria-label="Ejemplos de condiciones">
+  <button type="button" data-ej="t % 2 == 0">t % 2 == 0</button>
+  <button type="button" data-ej="t &lt; 32">t &lt; 32</button>
+  <button type="button" data-ej="t &lt; 48">t &lt; 48</button>
+  <button type="button" data-ej="t % 32 &lt; 16">t % 32 &lt; 16</button>
+  <button type="button" data-ej="(t / 32 | 0) % 2 == 0">(t / 32 | 0) % 2 == 0</button>
+  <button type="button" data-ej="t % 8 == 0">t % 8 == 0</button>
+</div>
+<svg class="c08b-svg" id="c08b-svg" viewBox="0 0 660 330" role="img" aria-label="Los cuatro warps de un bloque de 128 hilos, con los carriles que toman la ruta A y los que toman la ruta B, y la cantidad de pasadas de cada warp"></svg>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>carril que toma la ruta A</span><span><i style="background:var(--c-apl)"></i>carril que toma la ruta B</span></div>
+<div class="readout texto" id="c08b-out" aria-live="polite"></div></div><div class="prose"><p>Un <code>for</code> con un número de vueltas distinto por hilo es un caso más de lo mismo: el warp sigue dando vueltas hasta que termina el más lento de sus 32 hilos, y los demás esperan apagados. Por eso un cálculo como el conjunto de Mandelbrot, en el que cada píxel itera un número distinto de veces, rinde menos de lo que sugiere su paralelismo.</p><p>Las técnicas para evitarlo son las que ya se vieron en SIMD:</p><ul><li><b>Alinear la condición con el warp</b>, como en el caso B: que los hilos que van juntos (un warp es de índices consecutivos) tomen el mismo camino. Ordenar o agrupar los datos por clase, con la compactación del capítulo 7, hace que hilos vecinos tengan la misma ruta.</li><li><b>Evitar el <code>if</code> cuando la rama es corta.</b> El compilador convierte condiciones pequeñas en instrucciones con predicado o en operaciones de selección. El <code>limitar</code> del filtro, que recorta un índice al borde de la foto, se puede escribir como <code>min</code> y <code>max</code> y no genera ramas: solo los píxeles del borde necesitan un valor distinto.</li><li><b>Repartir el trabajo por clases</b>: lanzar un <i>kernel</i> para los píxeles de la zona interior y otro para el borde.</li></ul><p>Desde Volta, cada hilo tiene su contador de programa y su pila de llamadas (la <b>planificación independiente de hilos</b>, <i>independent thread scheduling</i>), y el hardware puede intercalar las ramas de un warp. Eso permite que hilos divergentes se sincronicen entre sí (por ejemplo, con un cerrojo, sin interbloqueo), y el programador puede reconvergerlos con <code>__syncwarp()</code>. No hace desaparecer el costo: las dos ramas siguen ejecutándose por turnos.</p></div></section>
+<section><h2>Esconder la latencia con muchos hilos: la ocupación</h2><div class="prose"><p>Una lectura de la memoria global tarda unos 300 ciclos en la T4: Jia y colaboradores midieron 296 ciclos cuando el dato no está en la L2 y 616 la primera vez que se toca una página. En esos 300 ciclos, un núcleo podría haber ejecutado cientos de instrucciones. La CPU lo resuelve con cachés y ejecución fuera de orden. La GPU lo resuelve con <b>otros warps</b>: mientras uno espera, el planificador emite instrucciones de otro que ya tiene sus datos.</p><p>Cuántos warps hacen falta sale de una cuenta. Con un modelo sencillo (el que usa el laboratorio): cada warp emite <span class="math">c</span> instrucciones de 2 ciclos cada una (en la T4 un bloque de procesamiento tiene 16 núcleos FP32 y un warp tiene 32 hilos, así que una instrucción de un warp ocupa 2 ciclos) y luego espera una latencia <span class="math">L</span>. Con <span class="math">c = 16</span> y <span class="math">L = 300</span>, el warp trabaja 32 ciclos y espera 300. Para que el planificador no quede nunca ocioso, tiene que haber otros warps listos durante esos 300 ciclos: hacen falta <span class="math">(2c + L)/(2c) = 332/32 \approx 10{,}4</span> warps por planificador. Es la ley de Little: la concurrencia necesaria es el rendimiento por la latencia.</p></div><figure class="fig fig-flujo" id="08-diagrama-5"><div class="lienzo"><svg viewBox="0 0 870 451" style="min-width:780px" role="img" aria-label="Simulación de un planificador de warps. Cada warp emite 16 instrucciones de 2 ciclos y luego espera 300 ciclos a la memoria. Con 1 warp, el planificador solo trabaja el 9,6 % del tiempo; con 4 warps, el 38,6 %; con 8 warps, el 77,1 %. Con unos 11 warps, 332 divididos entre 32, el planificador nunca queda ocioso: la espera de unos warps se cubre con el trabajo de los otros." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">ESCONDER LA LATENCIA: UN PLANIFICADOR CON 1, 4 Y 8 WARPS (c = 16 INSTRUCCIONES, ESPERA DE 300 CICLOS)</text>
+<text x="20" y="52" class="t t-s t-b" text-anchor="start">1 warp en el planificador</text>
+<text x="112" y="76" class="t t-s t-m" text-anchor="end">emite</text>
+<rect x="120" y="64" width="546.0" height="16" rx="2" class="caja"/>
+<rect x="120.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="121.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="123.1" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="124.7" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="126.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="127.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="129.4" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="130.9" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="132.5" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="134.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="135.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="137.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="138.7" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="140.3" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="141.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="143.4" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="379.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="380.5" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="382.1" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="383.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="385.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="386.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="388.3" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="389.9" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="391.4" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="393.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="394.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="396.1" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="397.7" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="399.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="400.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="402.4" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="637.9" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="639.5" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="641.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="642.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="644.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="645.7" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="647.3" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="648.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="650.4" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="652.0" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="653.5" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="655.1" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="656.6" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="658.2" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="659.8" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="661.3" y="65" width="1.6" height="14" rx="0" class="c-enl"/>
+<text x="112" y="95" class="t t-xs t-m" text-anchor="end">warp 0</text>
+<rect x="120" y="86" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="120.0" y="86" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="145.0" y="89" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="379.0" y="86" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="403.9" y="89" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="637.9" y="86" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="662.9" y="89" width="3.1" height="3" rx="1" class="c-fis"/>
+<text x="678.0" y="76" class="t t-s t-b" text-anchor="start">emisión: 9,6 %</text>
+<text x="20" y="129" class="t t-s t-b" text-anchor="start">4 warps en el planificador</text>
+<text x="112" y="153" class="t t-s t-m" text-anchor="end">emite</text>
+<rect x="120" y="141" width="546.0" height="16" rx="2" class="caja"/>
+<rect x="120.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="121.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="123.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="124.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="126.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="127.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="129.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="130.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="132.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="134.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="135.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="137.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="138.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="140.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="141.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="143.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="145.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="146.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="148.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="149.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="151.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="152.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="154.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="155.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="157.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="159.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="160.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="162.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="163.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="165.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="166.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="168.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="169.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="171.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="173.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="174.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="176.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="177.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="179.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="180.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="182.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="184.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="185.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="187.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="188.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="190.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="191.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="193.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="194.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="196.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="198.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="199.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="201.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="202.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="204.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="205.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="207.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="208.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="210.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="212.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="213.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="215.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="216.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="218.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="379.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="380.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="382.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="383.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="385.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="386.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="388.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="389.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="391.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="393.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="394.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="396.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="397.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="399.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="400.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="402.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="403.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="405.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="407.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="408.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="410.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="411.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="413.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="414.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="416.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="418.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="419.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="421.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="422.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="424.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="425.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="427.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="428.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="430.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="432.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="433.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="435.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="436.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="438.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="439.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="441.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="442.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="444.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="446.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="447.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="449.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="450.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="452.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="453.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="455.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="457.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="458.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="460.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="461.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="463.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="464.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="466.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="467.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="469.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="471.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="472.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="474.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="475.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="477.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="637.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="639.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="641.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="642.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="644.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="645.7" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="647.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="648.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="650.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="652.0" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="653.5" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="655.1" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="656.6" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="658.2" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="659.8" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="661.3" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="662.9" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="664.4" y="142" width="1.6" height="14" rx="0" class="c-enl"/>
+<text x="112" y="172" class="t t-xs t-m" text-anchor="end">warp 0</text>
+<rect x="120" y="163" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="120.0" y="163" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="145.0" y="166" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="379.0" y="163" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="403.9" y="166" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="637.9" y="163" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="662.9" y="166" width="3.1" height="3" rx="1" class="c-fis"/>
+<text x="112" y="183" class="t t-xs t-m" text-anchor="end">warp 1</text>
+<rect x="120" y="174" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="145.0" y="174" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="169.9" y="177" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="403.9" y="174" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="428.9" y="177" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="662.9" y="174" width="3.1" height="9" rx="1" class="c-tra"/>
+<text x="112" y="194" class="t t-xs t-m" text-anchor="end">warp 2</text>
+<rect x="120" y="185" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="169.9" y="185" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="194.9" y="188" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="428.9" y="185" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="453.8" y="188" width="212.2" height="3" rx="1" class="c-fis"/>
+<text x="112" y="205" class="t t-xs t-m" text-anchor="end">warp 3</text>
+<rect x="120" y="196" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="194.9" y="196" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="219.8" y="199" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="453.8" y="196" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="478.8" y="199" width="187.2" height="3" rx="1" class="c-fis"/>
+<text x="678.0" y="153" class="t t-s t-b" text-anchor="start">emisión: 38,6 %</text>
+<text x="20" y="239" class="t t-s t-b" text-anchor="start">8 warps en el planificador</text>
+<text x="112" y="263" class="t t-s t-m" text-anchor="end">emite</text>
+<rect x="120" y="251" width="546.0" height="16" rx="2" class="caja"/>
+<rect x="120.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="121.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="123.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="124.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="126.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="127.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="129.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="130.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="132.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="134.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="135.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="137.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="138.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="140.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="141.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="143.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="145.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="146.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="148.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="149.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="151.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="152.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="154.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="155.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="157.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="159.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="160.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="162.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="163.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="165.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="166.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="168.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="169.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="171.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="173.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="174.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="176.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="177.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="179.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="180.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="182.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="184.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="185.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="187.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="188.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="190.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="191.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="193.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="194.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="196.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="198.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="199.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="201.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="202.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="204.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="205.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="207.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="208.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="210.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="212.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="213.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="215.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="216.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="218.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="219.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="221.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="223.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="224.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="226.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="227.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="229.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="230.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="232.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="233.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="235.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="237.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="238.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="240.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="241.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="243.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="244.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="246.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="247.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="249.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="251.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="252.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="254.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="255.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="257.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="258.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="260.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="262.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="263.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="265.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="266.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="268.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="269.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="271.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="272.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="274.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="276.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="277.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="279.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="280.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="282.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="283.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="285.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="286.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="288.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="290.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="291.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="293.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="294.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="296.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="297.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="299.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="301.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="302.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="304.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="305.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="307.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="308.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="310.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="311.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="313.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="315.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="316.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="318.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="379.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="380.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="382.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="383.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="385.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="386.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="388.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="389.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="391.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="393.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="394.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="396.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="397.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="399.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="400.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="402.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="403.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="405.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="407.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="408.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="410.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="411.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="413.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="414.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="416.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="418.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="419.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="421.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="422.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="424.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="425.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="427.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="428.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="430.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="432.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="433.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="435.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="436.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="438.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="439.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="441.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="442.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="444.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="446.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="447.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="449.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="450.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="452.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="453.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="455.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="457.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="458.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="460.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="461.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="463.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="464.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="466.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="467.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="469.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="471.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="472.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="474.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="475.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="477.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="478.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="480.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="481.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="483.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="485.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="486.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="488.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="489.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="491.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="492.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="494.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="496.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="497.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="499.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="500.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="502.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="503.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="505.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="506.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="508.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="510.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="511.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="513.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="514.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="516.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="517.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="519.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="520.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="522.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="524.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="525.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="527.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="528.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="530.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="531.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="533.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="535.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="536.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="538.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="539.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="541.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="542.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="544.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="545.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="547.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="549.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="550.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="552.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="553.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="555.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="556.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="558.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="559.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="561.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="563.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="564.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="566.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="567.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="569.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="570.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="572.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="574.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="575.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="577.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="637.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="639.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="641.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="642.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="644.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="645.7" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="647.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="648.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="650.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="652.0" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="653.5" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="655.1" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="656.6" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="658.2" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="659.8" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="661.3" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="662.9" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<rect x="664.4" y="252" width="1.6" height="14" rx="0" class="c-enl"/>
+<text x="112" y="282" class="t t-xs t-m" text-anchor="end">warp 0</text>
+<rect x="120" y="273" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="120.0" y="273" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="145.0" y="276" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="379.0" y="273" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="403.9" y="276" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="637.9" y="273" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="662.9" y="276" width="3.1" height="3" rx="1" class="c-fis"/>
+<text x="112" y="293" class="t t-xs t-m" text-anchor="end">warp 1</text>
+<rect x="120" y="284" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="145.0" y="284" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="169.9" y="287" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="403.9" y="284" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="428.9" y="287" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="662.9" y="284" width="3.1" height="9" rx="1" class="c-tra"/>
+<text x="112" y="304" class="t t-xs t-m" text-anchor="end">warp 2</text>
+<rect x="120" y="295" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="169.9" y="295" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="194.9" y="298" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="428.9" y="295" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="453.8" y="298" width="212.2" height="3" rx="1" class="c-fis"/>
+<text x="112" y="315" class="t t-xs t-m" text-anchor="end">warp 3</text>
+<rect x="120" y="306" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="194.9" y="306" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="219.8" y="309" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="453.8" y="306" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="478.8" y="309" width="187.2" height="3" rx="1" class="c-fis"/>
+<text x="112" y="326" class="t t-xs t-m" text-anchor="end">warp 4</text>
+<rect x="120" y="317" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="219.8" y="317" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="244.8" y="320" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="478.8" y="317" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="503.8" y="320" width="162.2" height="3" rx="1" class="c-fis"/>
+<text x="112" y="337" class="t t-xs t-m" text-anchor="end">warp 5</text>
+<rect x="120" y="328" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="244.8" y="328" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="269.8" y="331" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="503.8" y="328" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="528.7" y="331" width="137.3" height="3" rx="1" class="c-fis"/>
+<text x="112" y="348" class="t t-xs t-m" text-anchor="end">warp 6</text>
+<rect x="120" y="339" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="269.8" y="339" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="294.7" y="342" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="528.7" y="339" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="553.7" y="342" width="112.3" height="3" rx="1" class="c-fis"/>
+<text x="112" y="359" class="t t-xs t-m" text-anchor="end">warp 7</text>
+<rect x="120" y="350" width="546.0" height="9" rx="1" class="caja"/>
+<rect x="294.7" y="350" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="319.7" y="353" width="234.0" height="3" rx="1" class="c-fis"/>
+<rect x="553.7" y="350" width="25.0" height="9" rx="1" class="c-tra"/>
+<rect x="578.6" y="353" width="87.4" height="3" rx="1" class="c-fis"/>
+<text x="678.0" y="263" class="t t-s t-b" text-anchor="start">emisión: 77,1 %</text>
+<text x="120" y="389" class="t t-s t-m" text-anchor="middle">0</text>
+<text x="393.0" y="389" class="t t-s t-m" text-anchor="middle">350</text>
+<text x="666.0" y="389" class="t t-s t-m" text-anchor="middle">700 ciclos</text>
+<rect x="20" y="403" width="12" height="10" rx="1" class="c-tra"/>
+<text x="38" y="412" class="t t-s" text-anchor="start">el warp emite una instrucción (2 ciclos cada una)</text>
+<rect x="330" y="403" width="12" height="6" rx="1" class="c-fis"/>
+<text x="348" y="412" class="t t-s" text-anchor="start">el warp espera a la memoria</text>
+<rect x="560" y="403" width="12" height="10" rx="1" class="c-enl"/>
+<text x="578" y="412" class="t t-s" text-anchor="start">el planificador trabaja</text>
+<text x="20" y="435" class="t t-s t-m" text-anchor="start">Hacen falta unos 11 warps por planificador (332 ÷ 32 = 10,4) para que nunca se detenga; con 1 solo, trabaja el 9,6 % del tiempo.</text>
+</svg></div><figcaption><b>Un planificador con 1, 4 y 8 warps.</b> Cada warp emite 16 instrucciones y espera 300 ciclos. Con un solo warp, el planificador solo trabaja el 9,6 % del tiempo: la barra verde son tres ráfagas de 32 ciclos en 700. Con 4 warps, el 38,6 %; con 8, el 77,1 %, y con unos 11 la espera queda cubierta del todo. Los warps se turnan: cuando uno empieza a esperar, el siguiente ya tiene una instrucción lista. Es una simulación del modelo, no una medición de la T4.</figcaption></figure><div class="prose"><p>La <b>ocupación</b> (<i>occupancy</i>) es la fracción de los lugares de warp de un SM que están ocupados. En la T4, un SM aloja como máximo 32 warps (1.024 hilos) y 16 bloques, y su capacidad de cómputo es 7,5. Los bloques residentes los limita lo primero que se agote entre cinco recursos:</p><ul><li><b>Hilos y warps</b>: 1.024 hilos o 32 warps por SM.</li><li><b>Bloques</b>: 16 por SM.</li><li><b>Registros</b>: 65.536 de 32 bits por SM, y hasta 255 por hilo.</li><li><b>Memoria compartida</b>: 64 KB por SM.</li></ul><p>Con bloques de 256 hilos (8 warps), caben 4 por SM. Los registros por hilo los reparten así:</p><div class="tbl"><table><thead><tr><th>Registros por hilo</th><th>Bloques que caben por registros</th><th>Bloques residentes</th><th>Warps</th><th>Ocupación</th></tr></thead><tbody><tr><td>32</td><td>8</td><td>4</td><td>32</td><td>100 %</td></tr><tr><td>64</td><td>4</td><td>4</td><td>32</td><td>100 %</td></tr><tr><td>128</td><td>2</td><td>2</td><td>16</td><td>50 %</td></tr><tr><td>255</td><td>1</td><td>1</td><td>8</td><td>25 %</td></tr></tbody></table></div><p>El modelo ignora un detalle: el hardware asigna los registros en bloques de tamaño fijo, así que el límite real puede ser un poco menor. Con la memoria compartida pasa lo mismo: un bloque de 8 KiB (dos tablas de 32 × 32 <code>float</code>) no limita nada, uno de 24 KiB deja residir 2 bloques de 256 hilos (50 %) y uno de 48 KiB, uno solo (25 %). Un bloque que pide más de lo que tiene un SM ni siquiera se puede lanzar: CUDA devuelve el error <code>too many resources requested for launch</code>.</p></div><div class="lab" id="08-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Un SM simulado: lanza bloques, mira cómo se reparten los <i>warps</i> y cómo se esconde la espera a memoria</h3></div><p class="hint">Mueve los hilos por bloque, los registros por hilo y la memoria compartida: arriba ves qué recurso del SM se agota primero, los 32 lugares de warp con un color por bloque y, abajo, la línea de tiempo de un planificador con sus warps. Con los valores por omisión (256 hilos, 32 registros, 8 KiB), caben 4 bloques, la ocupación es del 100 % y el planificador trabaja el 77 % del tiempo. Sube los registros a 128 y mira cómo la ocupación baja a la mitad y con ella el trabajo. Después sube las instrucciones entre cargas: con más aritmética por carga, hacen falta menos warps.</p><style>
+[id="08-lab-1"] .c08a-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="08-lab-1"] .c08a-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="08-lab-1"] .c08a-svg .m{fill:var(--muted)}
+</style>
+<div class="ctls">
+  <label class="ctl">Hilos por bloque <output id="c08a-h-o">256</output><input id="c08a-h" type="range" min="32" max="1024" step="32" value="256"></label>
+  <label class="ctl">Registros por hilo <output id="c08a-r-o">32</output><input id="c08a-r" type="range" min="16" max="255" step="1" value="32"></label>
+  <label class="ctl">Memoria compartida por bloque <output id="c08a-s-o">8 KiB</output><input id="c08a-s" type="range" min="0" max="64" step="1" value="8"></label>
+  <label class="ctl">Instrucciones entre cargas <output id="c08a-c-o">16</output><input id="c08a-c" type="range" min="2" max="64" step="1" value="16"></label>
+  <label class="ctl">Latencia de la memoria <output id="c08a-l-o">300 ciclos</output><input id="c08a-l" type="range" min="50" max="600" step="10" value="300"></label>
+</div>
+<svg class="c08a-svg" id="c08a-svg" viewBox="0 0 660 420" role="img" aria-label="Recursos de un SM de la T4 ocupados por los bloques residentes, los 32 lugares de warp del SM y una línea de tiempo de un planificador con sus warps"></svg>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>warp emitiendo una instrucción</span><span><i style="background:var(--c-fis)"></i>warp esperando a la memoria</span><span><i style="background:var(--c-enl)"></i>el planificador trabaja</span></div>
+<div class="readout texto" id="c08a-out" aria-live="polite"></div></div><div class="prose"><p>Hay que desconfiar de la conclusión fácil, «más ocupación, más velocidad». La ocupación es un medio, no el fin: lo que se quiere es tener suficientes instrucciones listas para esconder la latencia. Un warp que tiene varias cargas independientes en vuelo a la vez (paralelismo de instrucciones dentro del hilo) necesita menos warps vecinos que uno que carga y espera. Vasily Volkov mostró en 2010 que algunos de los mejores <i>kernels</i> de álgebra lineal usan una ocupación baja, a cambio de más registros por hilo. El capítulo 10 lo vuelve a encontrar en la multiplicación de matrices.</p></div></section>
+<section><h2>Memoria global, compartida, registros y constante</h2><div class="prose"><p>La memoria de la GPU tiene niveles, como la de la CPU, pero con otro reparto del trabajo.</p></div><figure class="fig fig-comparacion" id="08-diagrama-6"><div class="lienzo"><svg viewBox="0 0 940 440" style="min-width:860px" role="img" aria-label="Jerarquía de memoria de la NVIDIA T4, de la más rápida a la más lenta. Registros: 256 KB por SM, hasta 255 por hilo, privados de cada hilo. Memoria compartida: hasta 64 KB por SM, visible para un bloque, 19 ciclos. Caché L1: 32 o 64 KB por SM, 32 ciclos. Caché L2: 4 MiB para toda la GPU, 188 ciclos. Memoria global: 16 GB de GDDR6 a 320 GB/s, 296 ciclos. Las latencias son las medidas por Jia y otros en 2019." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">LA JERARQUÍA DE MEMORIA DE LA T4: TAMAÑO, ALCANCE Y LATENCIA</text>
+<rect x="20" y="52" width="150" height="40" rx="6" class="c-red"/>
+<text x="95" y="77" class="t t-s t-b" text-anchor="middle">Registros</text>
+<text x="184" y="69" class="t t-s" text-anchor="start">256 KB por SM; hasta 255 por hilo</text>
+<text x="184" y="85" class="t t-s t-m" text-anchor="start">lo ve: un hilo</text>
+<rect x="470" y="62" width="330" height="20" rx="3" class="caja"/>
+<text x="808" y="77" class="t t-s t-b" text-anchor="start">sin espera</text>
+<rect x="20" y="104" width="150" height="40" rx="6" class="c-enl"/>
+<text x="95" y="129" class="t t-s t-b" text-anchor="middle">Memoria compartida</text>
+<text x="184" y="121" class="t t-s" text-anchor="start">hasta 64 KB por SM</text>
+<text x="184" y="137" class="t t-s t-m" text-anchor="start">lo ve: un bloque</text>
+<rect x="470" y="114" width="330" height="20" rx="3" class="caja"/>
+<rect x="470" y="114" width="20.9" height="20" rx="3" class="c-enl"/>
+<text x="808" y="129" class="t t-s t-b" text-anchor="start">19 ciclos</text>
+<rect x="20" y="156" width="150" height="40" rx="6" class="c-tra"/>
+<text x="95" y="181" class="t t-s t-b" text-anchor="middle">Caché L1</text>
+<text x="184" y="173" class="t t-s" text-anchor="start">32 o 64 KB por SM</text>
+<text x="184" y="189" class="t t-s t-m" text-anchor="start">lo ve: un SM</text>
+<rect x="470" y="166" width="330" height="20" rx="3" class="caja"/>
+<rect x="470" y="166" width="35.2" height="20" rx="3" class="c-tra"/>
+<text x="808" y="181" class="t t-s t-b" text-anchor="start">32 ciclos</text>
+<rect x="20" y="208" width="150" height="40" rx="6" class="c-fis"/>
+<text x="95" y="233" class="t t-s t-b" text-anchor="middle">Caché L2</text>
+<text x="184" y="225" class="t t-s" text-anchor="start">4 MiB</text>
+<text x="184" y="241" class="t t-s t-m" text-anchor="start">lo ve: toda la GPU</text>
+<rect x="470" y="218" width="330" height="20" rx="3" class="caja"/>
+<rect x="470" y="218" width="206.8" height="20" rx="3" class="c-fis"/>
+<text x="808" y="233" class="t t-s t-b" text-anchor="start">188 ciclos</text>
+<rect x="20" y="260" width="150" height="40" rx="6" class="c-apl"/>
+<text x="95" y="285" class="t t-s t-b" text-anchor="middle">Memoria global</text>
+<text x="184" y="277" class="t t-s" text-anchor="start">16 GB GDDR6, 320 GB/s</text>
+<text x="184" y="293" class="t t-s t-m" text-anchor="start">lo ve: toda la GPU</text>
+<rect x="470" y="270" width="330" height="20" rx="3" class="caja"/>
+<rect x="470" y="270" width="325.6" height="20" rx="3" class="c-apl"/>
+<text x="808" y="285" class="t t-s t-b" text-anchor="start">296 ciclos</text>
+<text x="470" y="46" class="t t-s t-m" text-anchor="start">latencia de un acierto, en ciclos (escala lineal hasta 300)</text>
+<text x="20" y="330" class="t t-s t-m" text-anchor="start">Latencias medidas en una T4 por Jia, Maggioni, Smith y Scarpazza (2019). La de la memoria global es la de un fallo de L2</text>
+<text x="20" y="347" class="t t-s t-m" text-anchor="start">con la traducción de direcciones ya en la TLB.</text>
+<text x="20" y="364" class="t t-s t-m" text-anchor="start">Ancho de banda: el teórico de la memoria global es de 320 GB/s; esos autores midieron unos 220 GB/s (el 69 %).</text>
+<text x="20" y="381" class="t t-s t-m" text-anchor="start">Según esos autores, la memoria compartida ofrece en teoría unas 13 veces más ancho de banda en todo el chip.</text>
+<text x="20" y="398" class="t t-s t-m" text-anchor="start">Además: memoria constante de 64 KB, con una caché de 8 KB por SM (ideal si todos los hilos leen lo mismo), y memoria local,</text>
+<text x="20" y="415" class="t t-s t-m" text-anchor="start">que en realidad es global y se usa cuando los registros no alcanzan.</text>
+</svg></div><figcaption><b>La jerarquía de memoria de la T4.</b> De arriba abajo, de lo más rápido y privado a lo más grande y lejano. Los <b>registros</b> son de cada hilo (256 KB por SM). La <b>memoria compartida</b> es de cada bloque, hasta 64 KB por SM, y su acierto tarda 19 ciclos. La <b>caché L1</b>, de 32 o 64 KB por SM, 32 ciclos. La <b>L2</b>, de 4 MiB para todo el chip, 188 ciclos. La <b>memoria global</b>, 16 GB de GDDR6 a 320 GB/s, 296 ciclos. Las latencias son las medidas por Jia y colaboradores (2019).</figcaption></figure><div class="prose"><ul><li>Los <b>registros</b> (<i>registers</i>) son privados de cada hilo y los más rápidos: una instrucción los lee sin esperar. Hay un límite de 255 por hilo, y si un <i>kernel</i> necesita más, el compilador <b>derrama</b> (<i>spill</i>) valores a la <b>memoria local</b> (<i>local memory</i>), que en realidad es memoria global con otro nombre, lenta.</li><li>La <b>memoria compartida</b> (<i>shared memory</i>) está dentro del SM y la comparten los hilos de <b>un bloque</b>. Es una memoria que el programador administra a mano: él decide qué datos copia allí y cuándo. Tiene 32 bancos de 4 bytes y su latencia es de 19 ciclos. Es el equivalente, bajo control del programa, de una caché. Sirve para que los hilos de un bloque compartan resultados y reutilicen datos, como en el <i>tiling</i> del filtro y de la multiplicación de matrices. En la T4 se reparten 96 KB entre ella y la L1, con hasta 64 KB para compartida.</li><li>La <b>caché L1</b> (de 32 o 64 KB por SM) y la <b>L2</b> (4 MiB, compartida por todos) funcionan de modo automático, como las de la CPU.</li><li>La <b>memoria global</b> (<i>global memory</i>) es la GDDR6 de 16 GB que ve cualquier hilo de cualquier bloque. Su ancho de banda teórico es de 320 GB/s (256 bits a 10 Gbit/s por pin), y Jia y colaboradores midieron unos 220 GB/s, el 69 %. Es la única que sobrevive entre <i>kernels</i> y la única que el anfitrión puede leer y escribir.</li><li>La <b>memoria constante</b> (<i>constant memory</i>) son 64 KB de solo lectura, con una caché de 8 KB por SM. Es rapidísima cuando <b>todos los hilos de un warp leen la misma dirección</b>, porque el dato se difunde, y lenta si cada uno lee una distinta.</li></ul><p>Una cuenta muestra por qué la caché de una GPU es tan distinta. La L1 de un núcleo del i7-6700 tiene 32 KiB para 2 hilos: 16 KiB por hilo. La de un SM de la T4 tiene 32 a 64 KB para hasta 1.024 hilos: de 32 a 64 <b>bytes</b> por hilo. No es una caché para que un hilo reutilice sus datos en el tiempo, sino para absorber los accesos de un warp. La reutilización a la medida del programador se hace en la memoria compartida y en los registros.</p><p>Los accesos a memoria global también se agrupan por warp: el hardware junta las 32 direcciones que piden los carriles en el menor número de transacciones. Si los 32 hilos leen 32 <code>float</code> contiguos, bastan pocas transacciones; si cada uno lee de un lugar disperso, hacen falta muchas, y el ancho de banda útil cae. Ese es el <b>acceso coalescido</b> (<i>coalesced access</i>) del capítulo 9.</p><p>El <i>roofline</i> del <a href="03-memoria-y-localidad.html">capítulo 3</a> se lee igual en la GPU, con otras cifras: techo de cómputo de 8,1 TFLOP/s, techo de memoria de 320 GB/s y quiebre en 25,3 FLOP/B. El filtro (10,125) queda del lado de la memoria. La multiplicación de matrices (170,7 FLOP/B si se reutilizan los datos) queda del lado del cómputo, pero solo si el <i>kernel</i> usa la memoria compartida y los registros para reutilizarlos: ese es el trabajo de los capítulos 9 y 10.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mira la GPU que tienes y los límites que verán los laboratorios</h3></div><p>Vas a consultar, sin cambiar nada, qué GPU tiene tu equipo (pasos 1 y 2, en la terminal) y, desde el navegador (pasos 3 y 4), qué límites declara para WebGPU. Son consultas de solo lectura.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>nvidia-smi</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>system_profiler SPDisplaysDataType</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>lspci | grep -i -E "vga|3d"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>nvidia-smi</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>En Windows, <code>Get-CimInstance</code> lista tus adaptadores gráficos y su memoria. <code>nvidia-smi</code> solo existe si tienes una GPU NVIDIA con su controlador; si no, da un error, y es normal.</span></li><li><span>En macOS, mira <i>Chipset Model</i>, <i>Metal</i> y los núcleos de la GPU.</span></li><li><span>En el navegador, abre webgpureport.org. Si dice que WebGPU no está disponible, usa Chrome o Edge recientes, o prueba con otro equipo.</span></li><li><span>En ese informe de WebGPU busca los límites <code>maxComputeInvocationsPerWorkgroup</code>, <code>maxComputeWorkgroupSizeX</code> y <code>maxComputeWorkgroupStorageSize</code>.</span></li></ol><p><b>Qué observar:</b> en un equipo con una Intel HD Graphics 530 integrada, <code>AdapterRAM</code> informa 1 GiB, lo que declara el controlador: una GPU integrada no tiene memoria propia y usa la memoria principal (RAM, <i>Random Access Memory</i>, memoria de acceso aleatorio), por eso no hay copia por PCIe (como en el SoC, <i>System on a Chip</i>, sistema en un chip, del capítulo 14 de Arquitectura). <code>AdapterRAM</code> es un campo de 32 bits: con más de 4 GiB muestra un valor truncado. En WebGPU, los valores por omisión de la especificación son 256 invocaciones por grupo de trabajo y 16.384 bytes de memoria compartida: los laboratorios del curso se ajustan a ellos (grupos de 16 × 16 = 256) y, si tu equipo permite más, lo verás aquí. En una GPU de escritorio con NVIDIA, <code>nvidia-smi</code> da el nombre y la memoria; para saber cuántos SM tiene, busca su capacidad de cómputo en la documentación de NVIDIA.</p></div></section>
+<section><h2>Núcleos tensoriales y formatos de baja precisión</h2><div class="prose"><p>Una red neuronal es, sobre todo, multiplicaciones de matrices, y una GPU puede hacerlas con sus núcleos CUDA. Pero esas multiplicaciones se pueden hacer con unidades hechas solo para ellas, y NVIDIA las agregó desde Volta (2017) con el nombre de <b>núcleos tensoriales</b> (<i>tensor cores</i>). El <a href="https://aaramirez.github.io/arquitectura-del-computador/14-multinucleo-y-energia.html" target="_blank" rel="noopener">capítulo 14 de Arquitectura</a> mostró la idea en la matriz sistólica de la TPU, una cuadrícula grande de unidades de multiplicar y acumular donde los datos fluyen de vecino a vecino; un núcleo tensorial es la versión pequeña dentro del SM.</p></div><figure class="fig fig-esquema" id="08-diagrama-7"><div class="lienzo"><svg viewBox="0 0 870 430" style="min-width:780px" role="img" aria-label="Núcleos tensoriales de la NVIDIA T4. Un núcleo tensorial calcula D igual A por B más C con matrices de 4 por 4, con A y B en FP16 y C y D en FP32: 64 multiplicaciones con suma, 128 operaciones por reloj. Con 320 núcleos a 1,59 GHz son 65 TFLOP/s. A la derecha, la forma de los formatos FP32, FP16, BF16 e INT8 en bits de signo, exponente y mantisa. Abajo, los picos de la T4: 8,1 TFLOP/s en FP32, 65 TFLOP/s en FP16 con núcleos tensoriales, 130 TOPS en INT8 y 260 TOPS en INT4." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">UN NÚCLEO TENSORIAL: UNA MULTIPLICACIÓN DE MATRICES PEQUEÑAS POR RELOJ</text>
+<rect x="30" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="46" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="62" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="78" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="30" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="46" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="62" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="78" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="30" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="46" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="62" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="78" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="30" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="46" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="62" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="78" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<text x="62" y="140" class="t t-s t-b" text-anchor="middle">A (FP16)</text>
+<text x="110" y="96" class="t t-b" text-anchor="middle">×</text>
+<rect x="125" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="141" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="157" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="173" y="60" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="125" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="141" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="157" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="173" y="76" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="125" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="141" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="157" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="173" y="92" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="125" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="141" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="157" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<rect x="173" y="108" width="15" height="15" rx="2" class="c-tra"/>
+<text x="157" y="140" class="t t-s t-b" text-anchor="middle">B (FP16)</text>
+<text x="205" y="96" class="t t-b" text-anchor="middle">+</text>
+<rect x="220" y="60" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="236" y="60" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="252" y="60" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="268" y="60" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="220" y="76" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="236" y="76" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="252" y="76" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="268" y="76" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="220" y="92" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="236" y="92" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="252" y="92" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="268" y="92" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="220" y="108" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="236" y="108" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="252" y="108" width="15" height="15" rx="2" class="c-fis"/>
+<rect x="268" y="108" width="15" height="15" rx="2" class="c-fis"/>
+<text x="252" y="140" class="t t-s t-b" text-anchor="middle">C (FP32)</text>
+<text x="300" y="96" class="t t-b" text-anchor="middle">=</text>
+<rect x="315" y="60" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="331" y="60" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="347" y="60" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="363" y="60" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="315" y="76" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="331" y="76" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="347" y="76" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="363" y="76" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="315" y="92" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="331" y="92" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="347" y="92" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="363" y="92" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="315" y="108" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="331" y="108" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="347" y="108" width="15" height="15" rx="2" class="c-enl"/>
+<rect x="363" y="108" width="15" height="15" rx="2" class="c-enl"/>
+<text x="347" y="140" class="t t-s t-b" text-anchor="middle">D (FP32)</text>
+<text x="30" y="160" class="t t-s" text-anchor="start">Cada núcleo tensorial hace D = A × B + C</text>
+<text x="30" y="176" class="t t-s" text-anchor="start">con matrices de 4 × 4: 64 multiplicaciones con suma</text>
+<text x="30" y="192" class="t t-s" text-anchor="start">(FMA) por reloj, es decir, 128 operaciones.</text>
+<text x="30" y="216" class="t t-s t-b" text-anchor="start">320 núcleos × 128 × 1,59 GHz = 65 TFLOP/s</text>
+<text x="30" y="232" class="t t-s" text-anchor="start">frente a 8,1 TFLOP/s con los 2.560 núcleos CUDA en FP32.</text>
+<text x="30" y="252" class="t t-s t-m" text-anchor="start">Se usan desde un warp entero: los 32 hilos aportan</text>
+<text x="30" y="268" class="t t-s t-m" text-anchor="start">juntos los fragmentos de las matrices.</text>
+<rect x="420" y="40" width="430" height="236" rx="8" class="caja"/>
+<text x="635" y="60" class="t t-s t-b" text-anchor="middle">Formatos: signo + exponente + mantisa (bits)</text>
+<text x="430" y="92" class="t t-s t-b t-mono" text-anchor="start">FP32</text>
+<rect x="480" y="76" width="7" height="22" rx="1" class="c-apl"/>
+<rect x="488" y="76" width="56" height="22" rx="1" class="c-red"/>
+<text x="516.0" y="91" class="t t-xs" text-anchor="middle">exp. 8</text>
+<rect x="545" y="76" width="161" height="22" rx="1" class="c-tra"/>
+<text x="625.5" y="91" class="t t-xs" text-anchor="middle">mantisa 23</text>
+<text x="480" y="112" class="t t-xs t-m" text-anchor="start">en la T4: núcleos CUDA</text>
+<text x="430" y="136" class="t t-s t-b t-mono" text-anchor="start">FP16</text>
+<rect x="480" y="120" width="7" height="22" rx="1" class="c-apl"/>
+<rect x="488" y="120" width="35" height="22" rx="1" class="c-red"/>
+<text x="505.5" y="135" class="t t-xs" text-anchor="middle">exp. 5</text>
+<rect x="524" y="120" width="70" height="22" rx="1" class="c-tra"/>
+<text x="559.0" y="135" class="t t-xs" text-anchor="middle">mantisa 10</text>
+<text x="480" y="156" class="t t-xs t-m" text-anchor="start">T4: núcleos tensoriales</text>
+<text x="430" y="180" class="t t-s t-b t-mono" text-anchor="start">BF16</text>
+<rect x="480" y="164" width="7" height="22" rx="1" class="c-apl"/>
+<rect x="488" y="164" width="56" height="22" rx="1" class="c-red"/>
+<text x="516.0" y="179" class="t t-xs" text-anchor="middle">exp. 8</text>
+<rect x="545" y="164" width="49" height="22" rx="1" class="c-tra"/>
+<text x="569.5" y="179" class="t t-xs" text-anchor="middle">mantisa 7</text>
+<text x="480" y="200" class="t t-xs t-m" text-anchor="start">A100 y posteriores</text>
+<text x="430" y="224" class="t t-s t-b t-mono" text-anchor="start">INT8</text>
+<rect x="480" y="208" width="56" height="22" rx="1" class="c-enl"/>
+<text x="508.0" y="223" class="t t-xs" text-anchor="middle">entero 8</text>
+<text x="480" y="244" class="t t-xs t-m" text-anchor="start">T4: tensoriales, 130 TOPS</text>
+<text x="635" y="266" class="t t-s t-m" text-anchor="middle">TF32 y BF16 llegaron con la A100; FP8, con Hopper.</text>
+<text x="30" y="306" class="t t-s t-b" text-anchor="start">Picos de la T4 (hoja de datos de NVIDIA)</text>
+<text x="30" y="332" class="t t-s" text-anchor="start">FP32 (núcleos CUDA)</text>
+<rect x="200" y="320" width="18.7" height="16" rx="2" class="c-fis"/>
+<text x="226.69230769230768" y="333" class="t t-s t-b" text-anchor="start">8,1 TFLOP/s</text>
+<text x="30" y="356" class="t t-s" text-anchor="start">FP16 con tensoriales</text>
+<rect x="200" y="344" width="150.0" height="16" rx="2" class="c-tra"/>
+<text x="358.0" y="357" class="t t-s t-b" text-anchor="start">65 TFLOP/s</text>
+<text x="30" y="380" class="t t-s" text-anchor="start">INT8</text>
+<rect x="200" y="368" width="300.0" height="16" rx="2" class="c-enl"/>
+<text x="508.0" y="381" class="t t-s t-b" text-anchor="start">130 TOPS</text>
+<text x="30" y="404" class="t t-s" text-anchor="start">INT4</text>
+<rect x="200" y="392" width="600.0" height="16" rx="2" class="c-enl"/>
+<text x="808.0" y="405" class="t t-s t-b" text-anchor="start">260 TOPS</text>
+</svg></div><figcaption><b>Un núcleo tensorial y los formatos que usa.</b> Cada núcleo calcula <span class="math">D = A \times B + C</span> con matrices de 4 × 4: A y B en FP16 (punto flotante de 16 bits), C y D en FP32 (se acumula con más precisión de la que se multiplica). Son 64 multiplicaciones con suma por reloj, 128 operaciones. A la derecha, los bits de signo, exponente y mantisa de cuatro formatos. Abajo, los picos de la T4 según su hoja de datos: 8,1 TFLOP/s con los núcleos CUDA en FP32, 65 TFLOP/s con los tensoriales en FP16, 130 TOPS (<i>tera operations per second</i>, billones de operaciones por segundo) en INT8 (enteros de 8 bits) y 260 TOPS en INT4 (de 4 bits).</figcaption></figure><div class="prose"><p>La cuenta cuadra: 320 núcleos tensoriales × 64 FMA × 2 operaciones × 1,59 GHz = 65,1 TFLOP/s, el pico de la hoja de datos, <b>8 veces</b> el pico FP32 del mismo chip. Se usan desde un warp entero (los 32 hilos aportan juntos los fragmentos de las matrices), a través de la interfaz de programación (API, <i>Application Programming Interface</i>) <code>wmma</code> de CUDA o, lo más común, de bibliotecas como cuBLAS y cuDNN que los usan por dentro, o desde un marco como PyTorch, con precisión mixta.</p><p>Los núcleos tensoriales ganan velocidad con <b>números más cortos</b>, y eso tiene tres ventajas. Un multiplicador de 16 bits ocupa mucha menos área y energía que uno de 32. Cada número ocupa menos bytes, así que con el mismo ancho de banda de memoria llegan el doble de números por segundo. Y la memoria alcanza para modelos más grandes. El costo es la precisión:</p><div class="tbl"><table><thead><tr><th>Formato</th><th>Bits (signo, exponente, mantisa)</th><th>Rango aproximado</th><th>Precisión relativa</th><th>Dónde</th></tr></thead><tbody><tr><td>FP32</td><td>1, 8, 23</td><td>hasta <span class="math">3{,}4 \cdot 10^{38}</span></td><td><span class="math">6 \cdot 10^{-8}</span></td><td>núcleos CUDA</td></tr><tr><td>FP16</td><td>1, 5, 10</td><td>hasta 65.504</td><td><span class="math">5 \cdot 10^{-4}</span></td><td>tensoriales de la T4</td></tr><tr><td>BF16</td><td>1, 8, 7</td><td>como FP32</td><td><span class="math">4 \cdot 10^{-3}</span></td><td>A100 y posteriores</td></tr><tr><td>INT8</td><td>8 bits enteros</td><td>de −128 a 127</td><td>pasos fijos</td><td>tensoriales de la T4</td></tr></tbody></table></div><p>El FP16 tiene un rango corto (el mayor número es 65.504): en un entrenamiento, un gradiente muy pequeño se redondea a cero, y uno muy grande se desborda. La solución habitual es la <b>precisión mixta</b> (<i>mixed precision</i>): se multiplica en FP16 pero se acumula y se guarda una copia maestra de los pesos en FP32, y se multiplica la pérdida por un factor para que los gradientes quepan (<i>loss scaling</i>). El BF16 (<i>brain floating point</i>) conserva el rango del FP32 con menos mantisa y evita ese factor; llegó con la A100, igual que el TF32 (un formato de 19 bits de NVIDIA), y el FP8 (de 8 bits) con Hopper, la arquitectura de la H100. La T4 se quedó con FP16, INT8 e INT4, que sirven más para <b>inferencia</b>. Cómo se usa la precisión mixta para entrenar a escala está en el <a href="12-paralelismo-en-ia.html">capítulo 12</a>; cómo se sube una multiplicación de matrices hasta el 94 % de cuBLAS, y cómo los tensoriales cambian el techo, en el <a href="10-multiplicacion-de-matrices.html">capítulo 10</a>.</p></div><div class="ml"><b>En la práctica</b><p><b>Dónde se ve todo esto.</b> Las GPU de centros de datos (como la T4 o la A100) y las de videojuegos comparten la organización de este capítulo: SM, warps de 32, memoria compartida y núcleos tensoriales. Las GPU de AMD agrupan 64 hilos en un <i>wavefront</i> (32 en los diseños más recientes) y las de Apple, Intel y los teléfonos usan nombres y tamaños propios, pero la idea es la misma. Por eso los conceptos de este capítulo valen también para CUDA, WebGPU, HIP (la plataforma de AMD), Metal y OpenCL, que se comparan en el capítulo 9.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Una CPU gasta su silicio en <b>no esperar</b> (cachés, predicción, ejecución fuera de orden); una GPU lo gasta en <b>tener otros hilos listos</b> cuando unos esperan. La T4 tiene 40 SM; cada uno agrupa sus hilos en <b>warps</b> de 32 que ejecutan la misma instrucción (SIMT) y tiene miles de registros, para que cambiar de warp no cueste nada. Un <code>if</code> que separa a los hilos de un warp lo obliga a ejecutar las <b>dos ramas</b> (divergencia); uno alineado con el warp no cuesta nada. Para esconder una latencia de unos 300 ciclos hacen falta del orden de 10 warps por planificador, y la <b>ocupación</b> la limitan los registros, la memoria compartida y el tamaño de los bloques. La memoria tiene registros, compartida (la administra el programador), cachés y la global, de 320 GB/s, que sigue siendo el cuello de botella. Y los núcleos tensoriales dan 8 veces el pico FP32 al precio de números más cortos. La GPU rinde cuando hay muchísimo trabajo independiente, regular y con accesos contiguos; todo lo demás es lo que el capítulo 9 enseña a lograr.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Cuántos núcleos CUDA tiene la T4 y cómo salen del número de SM?</summary><p>2.560: 40 SM × 64 núcleos FP32 por SM (4 bloques de procesamiento de 16).</p></details><details><summary>Un bloque de 100 hilos, ¿cuántos warps ocupa y qué le pasa al último?</summary><p>Ocupa 4 warps (100 / 32, redondeado hacia arriba). El último tiene 4 hilos activos (96 a 99) y 28 carriles apagados: se paga un warp entero por ellos.</p></details><details><summary>¿Diverge el warp 0 de un bloque en <code>if (t &lt; 20)</code>, con <code>t = threadIdx.x</code>? ¿Y el warp 1?</summary><p>El warp 0 sí: sus hilos 0 a 19 entran y los 20 a 31, no. El warp 1 (hilos 32 a 63) no entra en ninguno: no diverge, pasa de largo.</p></details><details><summary>Con <span class="math">c = 16</span> instrucciones de 2 ciclos y una latencia de 300 ciclos, ¿qué fracción del tiempo trabaja un planificador con 4 warps?</summary><p>Cada warp aporta 32 ciclos de trabajo por ciclo de 332: 4 × 32 / 332 = 38,6 %.</p></details><details><summary>Un <i>kernel</i> usa 128 registros por hilo y bloques de 256 hilos, ¿qué ocupación tiene en la T4?</summary><p>Cada bloque necesita 128 × 256 = 32.768 registros y un SM tiene 65.536: caben 2 bloques, 16 warps de 32: 50 %.</p></details><details><summary>¿Por qué la caché de una GPU no sirve para que cada hilo reutilice sus datos?</summary><p>Porque la L1 de 32 a 64 KB se reparte entre hasta 1.024 hilos: de 32 a 64 bytes por hilo. Para reutilizar datos se usa la memoria compartida y los registros, que el programa administra.</p></details><details><summary>Los núcleos tensoriales de la T4 dan 65 TFLOP/s en FP16, frente a 8,1 en FP32, ¿cuál es el precio?</summary><p>Menor precisión (10 bits de mantisa) y un rango más corto (el mayor número es 65.504): hay que acumular en FP32 y escalar la pérdida para que los gradientes no se pierdan.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Cómo se compara el modelo de ejecución de AMD (CDNA y RDNA) con SIMT en divergencia y registros?<small>Pista: busca «AMD AMD wavefront divergence».</small></li><li>¿Qué son los <i>cooperative groups</i> de CUDA y qué problema resuelven con respecto a <code>__syncthreads</code>?</li><li>¿Qué son los conflictos de bancos de la memoria compartida y por qué se agrega una columna de relleno a una tabla para evitarlos?<small>Pista: busca «CUDA shared memory bank conflicts padding».</small></li><li>¿Qué es la ejecución con predicado (<i>predication</i>) y cuándo el compilador la prefiere a una rama?<small>Pista: busca «GPU predicated execution divergence».</small></li><li>¿Cómo se organizan las GPU integradas de Apple y por qué no copian los datos entre CPU y GPU?</li><li>¿Qué es un RT Core (<i>Ray Tracing core</i>, núcleo de trazado de rayos) y para qué sirve en las GPU de NVIDIA, si el capítulo no lo usa?<small>Pista: busca «Turing RT core ray tracing».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/tesla-t4/t4-tensor-core-datasheet-951643.pdf" target="_blank" rel="noopener">NVIDIA T4 Tensor Core GPU, hoja de datos <small>las cifras oficiales de la GPU de referencia (marzo de 2019), en inglés</small></a><a class="vid" href="https://images.nvidia.com/aem-dam/en-zz/Solutions/design-visualization/technologies/turing-architecture/NVIDIA-Turing-Architecture-Whitepaper.pdf" target="_blank" rel="noopener">NVIDIA Turing GPU Architecture, whitepaper <small>la organización del SM, los núcleos tensoriales y la tabla comparativa de la T4, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/1903.07486" target="_blank" rel="noopener">Dissecting the NVidia Turing T4 GPU via Microbenchmarking <small>Jia, Maggioni, Smith y Scarpazza (2019): las latencias y anchos de banda medidos de cada nivel de memoria, en inglés</small></a><a class="vid" href="https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html" target="_blank" rel="noopener">Capacidades de cómputo, en la guía de programación de CUDA <small>los límites por SM y por bloque de cada generación, en inglés</small></a><a class="vid" href="https://www.w3.org/TR/webgpu/" target="_blank" rel="noopener">WebGPU, especificación del consorcio W3C <small>los límites de los grupos de trabajo y de la memoria compartida, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="08-lab-2"]');
+  const $=id=>raiz.querySelector('#c08b-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const N=128;
+  /* La condición se evalúa solo si está hecha de t, números y operadores aritméticos, de comparación y lógicos. */
+  const OK=/^[0-9t\s%<>=!&|+\-*\/()]*$/;
+  function compilar(txt){
+    if(!txt.trim()||!OK.test(txt))return null;
+    try{const f=new Function('t','return ('+txt+');');f(0);return f;}catch(e){return null;}
+  }
+  function dibujar(){
+    const txt=$('cond').value,a=Math.max(1,Math.min(50,+$('a').value||1)),bb=Math.max(1,Math.min(50,+$('b').value||1));
+    const f=compilar(txt);
+    if(!f){$('svg').innerHTML='<text x="12" y="40" style="font-size:13px" fill="var(--warm)">La condición no es válida. Usa t, números y operadores como % &lt; &gt; == != &amp;&amp; || + - * /.</text>';
+      $('out').innerHTML='<span><b>No pude leer la condición.</b> Escribe una expresión con <code>t</code>, por ejemplo <code>t % 2 == 0</code>.</span>';return;}
+    const lan=[];for(let t=0;t<N;t++){let v=false;try{v=!!f(t);}catch(e){v=false;}lan.push(v);}
+    const cw=17,x0=96;
+    let s='';let issue=0,util=0,div=0;
+    for(let w=0;w<4;w++){
+      const y=30+w*66;
+      const act=lan.slice(w*32,w*32+32),nA=act.filter(x=>x).length,nB=32-nA;
+      const pasA=nA>0,pasB=nB>0,pasadas=(pasA?1:0)+(pasB?1:0),t=(pasA?a:0)+(pasB?bb:0);
+      if(pasA&&pasB)div++;
+      issue+=t;
+      util+=(nA*(pasA?a:0)+nB*(pasB?bb:0));
+      s+='<text x="6" y="'+(y+16)+'" style="font-size:12px" font-weight="700">warp '+w+'</text><text x="6" y="'+(y+32)+'" class="m" style="font-size:10px">hilos '+(w*32)+' a '+(w*32+31)+'</text>';
+      for(let l=0;l<32;l++){s+='<rect x="'+(x0+l*cw)+'" y="'+y+'" width="'+(cw-2)+'" height="24" rx="2" style="fill:var('+(act[l]?'--c-tra':'--c-apl')+');opacity:.85"/>';}
+      s+='<text x="'+(x0)+'" y="'+(y+42)+'" class="m" style="font-size:10px">'+nA+' carriles en A, '+nB+' en B</text>';
+      s+='<text x="'+(x0+32*cw-4)+'" y="'+(y+42)+'" text-anchor="end" style="font-size:11px" font-weight="700" fill="'+(pasadas>1?'var(--warm)':'var(--ink)')+'">'+(pasadas>1?'diverge: 2 pasadas, '+t+' instrucciones':'1 pasada, '+t+' instrucciones')+'</text>';
+    }
+    $('svg').innerHTML=s;
+    const efi=100*util/(32*issue);
+    let m='<b>'+div+' de 4 warps divergen</b> con la condición «'+txt.trim()+'». Entre los 4 emiten '+issue+' instrucciones y la eficiencia de los carriles, la fracción de carriles que trabajan en cada instrucción emitida, es del <b>'+nf(efi,0)+' %</b>. ';
+    if(div===0)m+='Cada warp sigue un solo camino: la condición solo cambia en las fronteras de los warps, así que el <code>if</code> no cuesta nada extra.';
+    else if(div===4)m+='Todos los warps tienen carriles de las dos clases: cada uno paga las dos rutas, '+(a+bb)+' instrucciones, en lugar de las '+Math.max(a,bb)+' de la más larga.';
+    else m+='Solo los warps cuyo reparto cambia dentro de ellos pagan las dos rutas ('+(a+bb)+' instrucciones); los demás siguen un camino y terminan antes.';
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  raiz.querySelectorAll('[data-ej]').forEach(b=>b.addEventListener('click',()=>{$('cond').value=b.dataset.ej;dibujar();}));
+  $('cond').addEventListener('input',dibujar);$('a').addEventListener('input',dibujar);$('b').addEventListener('input',dibujar);
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="08-lab-1"]');
+  const $=id=>raiz.querySelector('#c08a-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  /* Límites de un SM de la T4 (capacidad de cómputo 7.5) */
+  const LIM={hilos:1024,warps:32,bloques:16,regs:65536,comp:64};
+  const COL=['--c-tra','--c-red','--c-enl','--c-fis','--c-apl','--c-tra','--c-red','--c-enl','--c-fis','--c-apl','--c-tra','--c-red','--c-enl','--c-fis','--c-apl','--c-tra'];
+  /* Un planificador: w warps; cada uno emite c instrucciones de 2 ciclos y espera L ciclos. Sigue con el warp listo de menor número. */
+  function sim(w,c,L,T){
+    const ready=new Array(w).fill(0),left=new Array(w).fill(c),ev=[];let t=0;
+    while(t<T){let p=-1;for(let i=0;i<w;i++){if(ready[i]<=t){p=i;break;}}
+      if(p<0){t=Math.min.apply(null,ready);continue;}
+      ev.push([p,t,t+2]);t+=2;left[p]--;if(left[p]===0){ready[p]=t+L;left[p]=c;}}
+    return ev;}
+  function dibujar(){
+    const h=+$('h').value,r=+$('r').value,sk=+$('s').value,c=+$('c').value,L=+$('l').value;
+    $('h-o').textContent=h;$('r-o').textContent=r;$('s-o').textContent=sk+' KiB';$('c-o').textContent=c;$('l-o').textContent=L+' ciclos';
+    const wb=Math.ceil(h/32);
+    const lims=[
+      {n:'hilos',v:Math.floor(LIM.hilos/h)},
+      {n:'warps',v:Math.floor(LIM.warps/wb)},
+      {n:'bloques',v:LIM.bloques},
+      {n:'registros',v:Math.floor(LIM.regs/(r*h))},
+      {n:'memoria compartida',v:sk>0?Math.floor(LIM.comp/sk):99}];
+    let nb=Math.min.apply(null,lims.map(x=>x.v));
+    const lim=lims.filter(x=>x.v===nb).map(x=>x.n);
+    const W=nb*wb;
+    let s='';
+    /* barras de recursos */
+    const usos=[['Hilos',nb*h,LIM.hilos,nf(nb*h,0)+' de 1.024'],['Warps',W,LIM.warps,W+' de 32'],['Bloques',nb,LIM.bloques,nb+' de 16'],
+      ['Registros',nb*h*r,LIM.regs,nf(nb*h*r,0)+' de 65.536'],['Compartida',nb*sk,LIM.comp,(nb*sk)+' de 64 KiB']];
+    usos.forEach((u,i)=>{const y=14+i*22,f=Math.min(u[1]/u[2],1);
+      s+='<text x="8" y="'+(y+12)+'" style="font-size:11px">'+u[0]+'</text><rect x="90" y="'+y+'" width="300" height="15" rx="3" style="fill:var(--card);stroke:var(--line)"/>'+
+        '<rect x="90" y="'+y+'" width="'+(300*f)+'" height="15" rx="3" style="fill:var(--c-tra);opacity:'+(f>=0.999?1:0.7)+'"/><text x="398" y="'+(y+12)+'" class="m" style="font-size:11px">'+u[3]+(f>=0.999?'  (límite)':'')+'</text>';});
+    /* lugares de warp */
+    s+='<text x="8" y="136" style="font-size:11px" font-weight="700">Los 32 lugares de warp del SM (un color por bloque)</text>';
+    for(let i=0;i<32;i++){const b=i<W?Math.floor(i/wb):-1;
+      const x=8+(i%16)*40,y=144+Math.floor(i/16)*24;
+      s+='<rect x="'+x+'" y="'+y+'" width="36" height="20" rx="3" style="fill:'+(b>=0?'var('+COL[b%COL.length]+')':'var(--card)')+';opacity:'+(b>=0?0.8:1)+';stroke:var(--line)"/>';}
+    /* planificador 0 */
+    const w0=Math.min(8,Math.ceil(W/4));
+    s+='<text x="8" y="212" style="font-size:11px" font-weight="700">Un planificador del SM ('+w0+' warp'+(w0===1?'':'s')+' residentes) en sus primeros 700 ciclos</text>';
+    const x0=70,sc=(660-x0-10)/700,yb=222;
+    if(w0>0){
+      const ev=sim(w0,c,L,700),filas={};
+      s+='<text x="8" y="'+(yb+11)+'" class="m" style="font-size:10px">emite</text><rect x="'+x0+'" y="'+yb+'" width="'+(700*sc)+'" height="14" rx="2" style="fill:var(--card);stroke:var(--line)"/>';
+      ev.forEach(e=>{const t1=Math.min(e[2],700);s+='<rect x="'+(x0+e[1]*sc)+'" y="'+(yb+1)+'" width="'+Math.max((t1-e[1])*sc,0.5)+'" height="12" style="fill:var(--c-enl)"/>';(filas[e[0]]=filas[e[0]]||[]).push([e[1],t1]);});
+      for(let i=0;i<w0;i++){const yy=yb+22+i*18;
+        s+='<text x="8" y="'+(yy+10)+'" class="m" style="font-size:10px">warp '+i+'</text><rect x="'+x0+'" y="'+yy+'" width="'+(700*sc)+'" height="12" rx="2" style="fill:var(--card);stroke:var(--line)"/>';
+        const m=[];(filas[i]||[]).forEach(q=>{if(m.length&&Math.abs(m[m.length-1][1]-q[0])<0.01)m[m.length-1][1]=q[1];else m.push([q[0],q[1]]);});
+        m.forEach(q=>{s+='<rect x="'+(x0+q[0]*sc)+'" y="'+yy+'" width="'+Math.max((q[1]-q[0])*sc,0.5)+'" height="12" style="fill:var(--c-tra)"/>';
+          if(q[1]<700)s+='<rect x="'+(x0+q[1]*sc)+'" y="'+(yy+4)+'" width="'+(Math.min(L,700-q[1])*sc)+'" height="4" style="fill:var(--c-fis)"/>';});}
+    }else{s+='<text x="'+x0+'" y="'+(yb+30)+'" style="font-size:13px" fill="var(--warm)" font-weight="700">Ningún bloque cabe en el SM: el lanzamiento fallaría.</text>';}
+    $('svg').setAttribute('viewBox','0 0 660 '+(yb+22+Math.max(w0,1)*18+12));
+    $('svg').innerHTML=s;
+    /* lectura */
+    const nbTot=Math.ceil(2073600/h),capac=nb*40,olas=capac>0?nbTot/capac:0;
+    let m;
+    if(nb===0){
+      m='<b>Un solo bloque no cabe</b>: pide '+nf(h*r,0)+' registros'+(sk>0?' y '+sk+' KiB de memoria compartida':'')+', y un SM tiene 65.536 registros y 64 KiB. En CUDA, un lanzamiento así falla con el error «too many resources requested for launch». Baja los hilos por bloque o los registros por hilo.';
+    }else{
+      const util=Math.min(1,W*2*c/(2*c+L)/4),need=(2*c+L)/(2*c);
+      const occ=100*W/32;
+      m='<b>'+nb+' bloque'+(nb>1?'s':'')+' residente'+(nb>1?'s':'')+' por SM</b>, limitado por '+lim.join(' y ')+': '+W+' de 32 warps, ocupación del '+nf(occ,0)+' %. ';
+      m+='Cada planificador atiende unos '+nf(W/4,1)+' warps; cada warp calcula '+(2*c)+' ciclos y espera '+L+'. Haría falta tener '+nf(need,1)+' warps por planificador para no esperar nunca, y el SM admite como máximo 8: ';
+      m+='el planificador está ocupado el <b>'+nf(100*util,0)+' %</b> del tiempo'+(util>=0.995?', es decir, la espera queda escondida por completo.':'.');
+      m+=' Para el filtro (2.073.600 hilos, uno por píxel) se lanzan '+nf(nbTot,0)+' bloques; en los 40 SM caben '+nf(capac,0)+' a la vez, unas '+nf(olas,1)+' oleadas.';
+    }
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  raiz.querySelectorAll('input[type=range]').forEach(x=>x.addEventListener('input',dibujar));
+  dibujar();
+})();
+</script>
+</body>
+</html>

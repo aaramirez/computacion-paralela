@@ -1,0 +1,1404 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Multiplicación de matrices · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="multiplicacion-de-matrices">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 10 DE 12</span><h1>Una multiplicación de matrices, optimizada paso a paso</h1><p class="lede">Una multiplicación de matrices de 1.024 × 1.024 hace 2,15 GFLOP (miles de millones de operaciones de punto flotante). En un núcleo de la CPU (*Central Processing Unit*, unidad central de procesamiento), escrita como en el libro, tarda 1,9 segundos; con la biblioteca, 12 milisegundos; en una GPU (*Graphics Processing Unit*, unidad de procesamiento gráfico), mucho menos. Este capítulo sube la escalera de la GPU con las cifras publicadas por Simon Boehm: la versión ingenua de un hilo por elemento rinde el 1,3 % de cuBLAS (la biblioteca de álgebra lineal de NVIDIA) y, con cuatro ideas (acceso coalescido, bloques en memoria compartida, bloques en registros y cargas vectorizadas, más el ajuste fino), llega al 94 % de cuBLAS; los núcleos tensoriales son un camino aparte que cambia el techo. Cada peldaño es una forma de mover los datos hacia arriba por la jerarquía de memoria y reutilizarlos cerca de la aritmética.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Por qué la multiplicación de matrices es la operación que mueve la inteligencia artificial</h2><div class="analogia"><b>Imagínalo así</b><p>En una fábrica de coches casi toda la planta es una misma máquina que se repite: una prensa que estampa piezas. Si se mejora esa prensa un 10 %, toda la fábrica produce un 10 % más; si se mejora la pintura, que es una fracción pequeña, casi no se nota. En la inteligencia artificial (IA), esa prensa es la multiplicación de matrices.</p></div><div class="prose"><p>La <b>multiplicación de matrices</b> (<i>matrix multiplication</i>, a veces <i>GEMM</i>, de <i>General Matrix Multiply</i>) calcula <span class="math">C = A \cdot B</span>: cada elemento de <span class="math">C</span> es el producto punto de una fila de <span class="math">A</span> con una columna de <span class="math">B</span>. Para matrices cuadradas de <span class="math">n \times n</span> son <span class="math">n^2</span> resultados con <span class="math">n</span> multiplicaciones y <span class="math">n</span> sumas cada uno: <b>2n³ operaciones de punto flotante</b> (<i>floating-point operations</i>, FLOP). En el curso, con <span class="math">n = 1.024</span> son 2.147.483.648 FLOP (2,15 GFLOP, <i>giga floating-point operations</i>, miles de millones de FLOP) sobre tres matrices que ocupan 12 MiB.</p><p>Es la operación más importante de la computación actual porque es lo que hace un modelo de IA casi todo el tiempo. Una capa lineal de una red neuronal, que multiplica las activaciones de un lote por una matriz de pesos, <b>es</b> una multiplicación de matrices; la atención de un transformador multiplica la matriz de consultas por la de claves y el resultado por la de valores; una convolución se reescribe como una multiplicación de matrices con la técnica <i>im2col</i>. Una regla común de los análisis de escala dice que el paso hacia adelante de un modelo de <span class="math">N</span> parámetros cuesta unas <span class="math">2N</span> FLOP por token, casi todas en multiplicaciones de matrices; un modelo de 7.000 millones de parámetros gasta unos 14 GFLOP por token.</p></div><figure class="fig fig-esquema" id="10-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 380" style="min-width:700px" role="img" aria-label="Tres lugares donde aparece la multiplicación de matrices en un modelo de lenguaje. Una capa lineal de 4096 a 4096 con 512 tokens: X de 512 por 4096 por W de 4096 por 4096, 17,18 GFLOP. Los puntajes de atención de una cabeza: Q de 512 por 64 por K traspuesta de 64 por 512, 33,6 MFLOP. Un modelo de 7.000 millones de parámetros gasta unos 14 GFLOP por token en el paso hacia adelante, casi todos en multiplicaciones de matrices." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d1-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d1-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d1-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d1-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d1-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">DÓNDE ESTÁ LA MULTIPLICACIÓN DE MATRICES EN UN MODELO</text>
+<text x="20" y="52" class="t t-b">Una capa lineal (la mayor parte del modelo)</text>
+<rect x="30" y="66" width="150" height="60" rx="4" class="c-tra"/>
+<text x="105" y="92" class="t t-s t-b" text-anchor="middle">activaciones X</text>
+<text x="105" y="109" class="t t-s t-mono" text-anchor="middle">512 × 4096</text>
+<text x="198" y="102" class="t t-b" text-anchor="middle">·</text>
+<rect x="215" y="66" width="150" height="60" rx="4" class="c-tra"/>
+<text x="290" y="92" class="t t-s t-b" text-anchor="middle">pesos W</text>
+<text x="290" y="109" class="t t-s t-mono" text-anchor="middle">4096 × 4096</text>
+<text x="383" y="102" class="t t-b" text-anchor="middle">=</text>
+<rect x="400" y="66" width="150" height="60" rx="4" class="c-tra"/>
+<text x="475" y="92" class="t t-s t-b" text-anchor="middle">salida Y</text>
+<text x="475" y="109" class="t t-s t-mono" text-anchor="middle">512 × 4096</text>
+<text x="580" y="92" class="t t-b">17,18 GFLOP</text>
+<text x="580" y="110" class="t t-s t-m">2 · 512 · 4096 · 4096</text>
+<text x="20" y="150" class="t t-b">Los puntajes de atención de una cabeza</text>
+<rect x="30" y="164" width="150" height="60" rx="4" class="c-red"/>
+<text x="105" y="190" class="t t-s t-b" text-anchor="middle">consultas Q</text>
+<text x="105" y="207" class="t t-s t-mono" text-anchor="middle">512 × 64</text>
+<text x="198" y="200" class="t t-b" text-anchor="middle">·</text>
+<rect x="215" y="164" width="150" height="60" rx="4" class="c-red"/>
+<text x="290" y="190" class="t t-s t-b" text-anchor="middle">claves Kᵀ</text>
+<text x="290" y="207" class="t t-s t-mono" text-anchor="middle">64 × 512</text>
+<text x="383" y="200" class="t t-b" text-anchor="middle">=</text>
+<rect x="400" y="164" width="150" height="60" rx="4" class="c-red"/>
+<text x="475" y="190" class="t t-s t-b" text-anchor="middle">puntajes</text>
+<text x="475" y="207" class="t t-s t-mono" text-anchor="middle">512 × 512</text>
+<text x="580" y="190" class="t t-b">33,6 MFLOP</text>
+<text x="580" y="208" class="t t-s t-m">2 · 512 · 512 · 64</text>
+<rect x="30" y="262" width="800" height="78" rx="6" class="caja"/>
+<text x="46" y="286" class="t t-s t-b">En un modelo de N parámetros, el paso hacia adelante cuesta unas 2 · N FLOP por token</text>
+<text x="46" y="306" class="t t-s">Con N = 7.000 millones: ≈ 14 GFLOP por token, casi todos en multiplicaciones de matrices.</text>
+<text x="46" y="326" class="t t-s t-m">Una capa de n × n con lote de n tiene intensidad ideal n/6 FLOP por byte: a partir de n ≈ 150 supera el quiebre de la T4 (25,3).</text>
+</svg></div><figcaption><b>Dónde está la multiplicación de matrices en un modelo.</b> Dos filas de la forma «A · B = C», con sus tamaños y su costo. Una capa lineal: activaciones de 512 × 4.096 por pesos de 4.096 × 4.096 dan 512 × 4.096, con 2 · 512 · 4.096 · 4.096 = 17,18 GFLOP. Los puntajes de atención de una cabeza: consultas de 512 × 64 por claves traspuestas de 64 × 512, con 33,6 MFLOP (millones de FLOP). Abajo, la regla de que el paso hacia adelante de un modelo de N parámetros cuesta unas 2N FLOP por token (14 GFLOP con 7.000 millones) y la intensidad ideal de una multiplicación cuadrada, n/6 FLOP por byte.</figcaption></figure><div class="prose"><p>Tiene además una propiedad que la hace ideal para una GPU (<i>Graphics Processing Unit</i>): su <b>intensidad aritmética</b> (capítulo 3) crece con el tamaño. Si cada matriz se lee o se escribe una sola vez, la multiplicación hace <span class="math">2n^3</span> operaciones sobre <span class="math">3n^2 \cdot 4</span> bytes: <span class="math">n/6</span> FLOP por byte, 170,7 con <span class="math">n = 1.024</span>. Eso queda muy a la derecha del punto de quiebre del <i>roofline</i> de la T4 (25,3 FLOP/B): en teoría, la multiplicación es un problema de <b>cómputo</b>, no de memoria. La dificultad es que esa intensidad solo se alcanza si los datos se <b>reutilizan</b>, y el resto de este capítulo trata de cómo.</p><p>La escala de partida son las cifras del curso. En un núcleo del equipo de referencia, la versión <code>ijk</code> del capítulo 3 rinde 1,1 GFLOP/s (1,93 s) y la <code>ikj</code>, 21,9 GFLOP/s (0,098 s): 20 veces más solo por el orden de los bucles. La biblioteca de NumPy, con OpenBLAS y los 8 hilos, llega a 183 GFLOP/s (11,8 ms). Entre la versión de libro y la biblioteca hay unas 165 veces. En la T4, el pico de 8,1 TFLOP/s (billones de FLOP por segundo) haría esa multiplicación en 0,27 ms. Hay un escalón por cada idea.</p><p>Para los peldaños de la GPU, que Boehm programa en CUDA (<i>Compute Unified Device Architecture</i>), usamos como referencia <b>cifras publicadas</b>, no inventadas: las de Simon Boehm en su artículo <a href="https://siboehm.com/articles/22/CUDA-MMM" target="_blank" rel="noopener">«How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance»</a>, que multiplica matrices de 4092 × 4092 en FP32 (punto flotante de 32 bits) y compara cada versión con cuBLAS. Son medidas de ese autor en su propia GPU (en el artículo, cada paso dice que se midió en una RTX A6000, una tarjeta gráfica profesional de NVIDIA; la A100 aparece solo en una comparación del autotuning y en una gráfica por tamaños, que no usamos), no de la T4. Se dirá siempre así, y no se comparan con las cifras del modelo de la T4. Lo que sí es comparable entre GPU es <b>la forma de la escalera</b>. Ojo con la numeración: los «pasos 1 a 5» de este texto son una versión resumida y no coinciden con los números de <i>kernel</i> de Boehm que usan los diagramas 4 y 5 y la tabla (el paso 4 de aquí reúne sus <i>kernels</i> 4 y 5; el paso 5 reúne el 6, el 9 y el 10; sus 7 y 8 no los usamos).</p></div></section>
+<section><h2>Paso 1: un hilo por elemento y cuánto rinde</h2><div class="analogia"><b>Imagínalo así</b><p>Cada empleado de una oficina recibe una casilla de una hoja de cálculo enorme. Para llenarla, va al archivo, saca la fila completa de una hoja y la columna completa de otra, las multiplica y suma, y las devuelve. Mil empleados hacen lo mismo con las mismas hojas, sin avisarse ni ayudarse: cada uno recorre el archivo entero por su cuenta.</p></div><div class="prose"><p>La versión más natural es la del filtro: un hilo por elemento de <span class="math">C</span>. Cada hilo recorre una fila de <span class="math">A</span> y una columna de <span class="math">B</span> de largo <span class="math">n</span> y acumula el producto:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">__global__ void matmul_ingenuo(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    int i = blockIdx.x * blockDim.x + threadIdx.x;      // fila de C: hilos vecinos, filas vecinas</span>
+<span class="ln">    int j = blockIdx.y * blockDim.y + threadIdx.y;      // columna de C</span>
+<span class="ln">    if (i &gt;= n || j &gt;= n) return;</span>
+<span class="ln">    float acc = 0.0f;</span>
+<span class="ln">    for (int k = 0; k &lt; n; k++)</span>
+<span class="ln">        acc += A[i * n + k] * B[k * n + j];              // dos lecturas globales por cada multiplicación-suma</span>
+<span class="ln">    C[i * n + j] = acc;</span>
+<span class="ln">}</span>
+<span class="ln">// lanzamiento: bloques de 32 x 32 hilos, una malla de (n/32) x (n/32) bloques</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Cada multiplicación-suma (FMA, <i>fused multiply-add</i>, que cuenta 2 FLOP) necesita dos lecturas de 4 bytes de memoria global. Contadas sin ayuda de las cachés son <b>8 bytes por FMA</b>: una intensidad de 0,25 FLOP/B, muy a la izquierda del quiebre. En el peor caso, con <span class="math">n = 1.024</span> el <i>kernel</i> mueve 8,6 GB (a 320 GB/s serían 27 ms, unos 80 GFLOP/s de techo). Boehm calcula el mismo peor caso, 548 GB, para su matriz de 4092.</p><p>Es peor de lo que parece, por cómo se reparten los hilos. Aquí, <code>threadIdx.x</code> (hilos vecinos del <i>warp</i>, el grupo de 32 hilos que avanzan juntos) recorre las <b>filas</b> <code>i</code>. Entonces, en cada vuelta del bucle, los 32 hilos de un <i>warp</i> leen <code>A[i * n + k]</code> con <span class="math">i</span> consecutivo: direcciones separadas por <span class="math">n</span> elementos, 32 sectores distintos para 128 bytes útiles (el acceso disperso del capítulo anterior). Y leen <code>B[k * n + j]</code> con el mismo <span class="math">j</span> para todos: la misma dirección, que se sirve por difusión. En sectores, son unos <b>33 bytes por FMA</b>: 32 de <span class="math">A</span> y uno de <span class="math">B</span>.</p><p>El resultado medido por Boehm: <b>309,0 GFLOP/s, el 1,3 % de cuBLAS</b>. Para su matriz de 4092 son unos 443 ms. Es un buen punto de partida: ya es una versión paralela correcta, con miles de hilos, y aun así desperdicia el 98,7 % de lo que la GPU puede dar.</p></div></section>
+<section><h2>Paso 2: acceso coalescido</h2><div class="prose"><p>La corrección es la más barata de toda la escalera: <b>intercambiar los índices</b>, de modo que los hilos vecinos recorran las columnas.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">    int j = blockIdx.x * blockDim.x + threadIdx.x;      // columna de C: hilos vecinos, columnas vecinas</span>
+<span class="ln">    int i = blockIdx.y * blockDim.y + threadIdx.y;      // fila de C</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Nada más cambia: el cuerpo del bucle es idéntico. Pero ahora los 32 hilos de un <i>warp</i> tienen la misma fila <code>i</code> y columnas consecutivas: leen <code>A[i * n + k]</code> con la misma dirección (difusión, un solo sector) y <code>B[k * n + j]</code> con <span class="math">j</span> consecutivo (128 bytes seguidos, 4 sectores, coalescido). Las escrituras de <code>C[i * n + j]</code> también salen juntas. En sectores, el costo baja de 33 a unos <b>5 bytes por FMA</b>: 1 de <span class="math">A</span> y 4 de <span class="math">B</span>.</p></div><figure class="fig fig-esquema" id="10-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:700px" role="img" aria-label="Dos formas de repartir un warp sobre la matriz C. En el paso 1, el índice x del hilo elige la fila: los 32 hilos de un warp ocupan 32 filas de una columna de C, leen 32 elementos de A separados por n y un solo elemento de B; tocan unos 33 bytes de sectores por cada multiplicación-suma. En el paso 2, x elige la columna: los 32 hilos ocupan 32 columnas de una fila de C, leen un elemento de A, que es el mismo para todos, y 32 de B seguidos; unos 5 bytes por multiplicación-suma." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d2-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d2-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d2-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">PASO 1 FRENTE A PASO 2: QUÉ MATRIZ LEE EL WARP Y CÓMO</text>
+<text x="20" y="54" class="t t-b">Paso 1: x elige la fila</text>
+<text x="20" y="78" class="t t-s t-b">A</text>
+<rect x="20" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="84" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="102" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="120" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="138" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="156" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="174" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="192" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="20" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="38" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="56" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="74" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="92" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="110" y="210" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="128" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="146" y="210" width="17" height="17" rx="1" class="caja"/>
+<text x="190" y="78" class="t t-s t-b">B</text>
+<rect x="190" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="262" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="190" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="208" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="226" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="244" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="262" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="280" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="298" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="316" y="210" width="17" height="17" rx="1" class="caja"/>
+<text x="105" y="256" class="t t-s t-b">C (un hilo por casilla de color)</text>
+<rect x="105" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="262" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="280" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="298" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="316" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="334" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="352" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="370" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="105" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="123" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="141" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="159" y="388" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="177" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="195" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="213" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="231" y="388" width="17" height="17" rx="1" class="caja"/>
+<text x="20" y="430" class="t t-s t-b">≈ 33 B de sectores por multiplicación-suma</text>
+<text x="20" y="448" class="t t-s t-m">A: un sector por hilo (salto de n elementos)</text>
+<text x="20" y="464" class="t t-s t-m">B: un solo sector, difusión a todos</text>
+<text x="20" y="480" class="t t-s t-m">C: escrituras dispersas, una por sector</text>
+<text x="450" y="54" class="t t-b">Paso 2: x elige la columna</text>
+<text x="450" y="78" class="t t-s t-b">A</text>
+<rect x="450" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="138" width="17" height="17" rx="1" class="c-tra"/>
+<rect x="558" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="174" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="450" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="468" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="486" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="504" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="522" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="540" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="558" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="576" y="210" width="17" height="17" rx="1" class="caja"/>
+<text x="620" y="78" class="t t-s t-b">B</text>
+<rect x="620" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="84" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="102" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="120" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="138" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="156" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="638" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="656" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="674" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="692" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="710" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="728" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="746" y="174" width="17" height="17" rx="1" class="c-red"/>
+<rect x="620" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="192" width="17" height="17" rx="1" class="caja"/>
+<rect x="620" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="638" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="656" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="674" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="692" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="710" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="728" y="210" width="17" height="17" rx="1" class="caja"/>
+<rect x="746" y="210" width="17" height="17" rx="1" class="caja"/>
+<text x="535" y="256" class="t t-s t-b">C (un hilo por casilla de color)</text>
+<rect x="535" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="262" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="280" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="298" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="553" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="571" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="589" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="607" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="625" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="643" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="661" y="316" width="17" height="17" rx="1" class="c-enl"/>
+<rect x="535" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="334" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="352" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="370" width="17" height="17" rx="1" class="caja"/>
+<rect x="535" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="553" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="571" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="589" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="607" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="625" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="643" y="388" width="17" height="17" rx="1" class="caja"/>
+<rect x="661" y="388" width="17" height="17" rx="1" class="caja"/>
+<text x="450" y="430" class="t t-s t-b">≈ 5 B de sectores por multiplicación-suma</text>
+<text x="450" y="448" class="t t-s t-m">A: un solo sector, difusión a todos</text>
+<text x="450" y="464" class="t t-s t-m">B: sectores seguidos (coalescido)</text>
+<text x="450" y="480" class="t t-s t-m">C: escrituras seguidas</text>
+<text x="20" y="510" class="t t-s t-m">Se dibujan 8 de los 32 hilos de un warp. Las casillas de color son las que toca el warp en una vuelta del bucle sobre k.</text>
+</svg></div><figcaption><b>Paso 1 frente a paso 2.</b> Dos paneles, cada uno con las matrices A, B y C de 8 × 8 casillas (se dibujan 8 de los 32 hilos de un <i>warp</i>). En el paso 1, <code>x</code> elige la fila: el <i>warp</i> ocupa una columna de C, lee una columna de A (un sector por hilo, con salto de n) y un solo elemento de B por difusión; unos 33 bytes por FMA. En el paso 2, <code>x</code> elige la columna: el <i>warp</i> ocupa una fila de C, lee un solo elemento de A por difusión y una fila de B (sectores seguidos); unos 5 bytes por FMA.</figcaption></figure><div class="prose"><p>El modelo predice una mejora de <span class="math">33 / 5 = 6,6</span> veces. Boehm midió <b>1.986,5 GFLOP/s, el 8,5 % de cuBLAS</b>: 6,4 veces la versión ingenua. La coincidencia es la mejor justificación del modelo de sectores del capítulo 9: una modificación de dos líneas, sin tocar la aritmética, produce el mayor salto de la escalera. También es una advertencia: antes de pensar en algoritmos hay que mirar <b>cómo se reparten los hilos entre las direcciones</b>.</p></div></section>
+<section><h2>Paso 3: bloques en memoria compartida</h2><div class="analogia"><b>Imagínalo así</b><p>Un equipo de 32 cocineros prepara 1.024 platos que usan las mismas verduras. En vez de que cada uno vaya a la despensa por cada ingrediente, el equipo trae una bandeja de verduras a la mesa central, todos cocinan con lo que hay en la bandeja, y solo cuando se acaba traen la siguiente. La despensa se visita una vez por bandeja y no una vez por plato.</p></div><div class="prose"><p>Después del paso 2, cada hilo sigue leyendo de la memoria global <span class="math">2n</span> números, y los hilos vecinos leen casi los mismos: dos hilos de una misma fila de <span class="math">C</span> usan la misma fila de <span class="math">A</span>; dos de una misma columna usan la misma columna de <span class="math">B</span>. La idea del <i>tiling</i> del capítulo 3 se aplica aquí con un instrumento nuevo, la <b>memoria compartida</b>: el bloque de 32 × 32 hilos carga un <b>bloque</b> (<i>tile</i>) de 32 × 32 números de <span class="math">A</span> y otro de <span class="math">B</span> a la memoria compartida y los usa antes de pasar al siguiente.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#define T 32</span>
+<span class="ln">__global__ void matmul_bloques(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    __shared__ float As[T][T], Bs[T][T];                // 2 x 32 x 32 x 4 B = 8 KiB por bloque</span>
+<span class="ln">    int tx = threadIdx.x, ty = threadIdx.y;</span>
+<span class="ln">    int fila = blockIdx.y * T + ty, col = blockIdx.x * T + tx;</span>
+<span class="ln">    float acc = 0.0f;</span>
+<span class="ln">    for (int t = 0; t &lt; n; t += T) {                     // n / 32 vueltas</span>
+<span class="ln">        As[ty][tx] = A[fila * n + t + tx];               // cada hilo sube un elemento de cada bloque</span>
+<span class="ln">        Bs[ty][tx] = B[(t + ty) * n + col];</span>
+<span class="ln">        __syncthreads();                                 // todos subieron el suyo</span>
+<span class="ln">        for (int k = 0; k &lt; T; k++)</span>
+<span class="ln">            acc += As[ty][k] * Bs[k][tx];                // 32 multiplicaciones-sumas desde la memoria compartida</span>
+<span class="ln">        __syncthreads();                                 // nadie sobrescribe antes de que todos terminen</span>
+<span class="ln">    }</span>
+<span class="ln">    C[fila * n + col] = acc;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-flujo" id="10-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 560" style="min-width:700px" role="img" aria-label="Diagrama de secuencia de una vuelta de la multiplicación por bloques entre la memoria global, la memoria compartida y los 1.024 hilos de un bloque de 32 por 32. Paso 1: cada hilo copia un elemento de A y uno de B a la memoria compartida. Paso 2: syncthreads espera a que todos terminen de cargar. Paso 3: cada hilo hace 32 multiplicaciones-sumas leyendo solo la memoria compartida. Paso 4: syncthreads evita que alguien sobrescriba los bloques mientras otros aún los usan. Paso 5: se repite con el siguiente par de bloques. Paso 6: al final cada hilo escribe su resultado en C." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d3-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d3-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">UNA VUELTA DE LA MULTIPLICACIÓN POR BLOQUES (BLOQUE DE 32 × 32)</text>
+<rect x="25" y="40" width="170" height="44" rx="8" class="c-fis"/>
+<text x="110" y="60" class="t t-b" text-anchor="middle">Memoria global</text>
+<text x="110" y="76" class="t t-s t-m" text-anchor="middle">A, B y C (lenta)</text>
+<path d="M110 84L110 520" class="vida"/>
+<rect x="275" y="40" width="170" height="44" rx="8" class="c-red"/>
+<text x="360" y="60" class="t t-b" text-anchor="middle">Memoria compartida</text>
+<text x="360" y="76" class="t t-s t-m" text-anchor="middle">As y Bs, 8 KiB</text>
+<path d="M360 84L360 520" class="vida"/>
+<rect x="525" y="40" width="170" height="44" rx="8" class="c-enl"/>
+<text x="610" y="60" class="t t-b" text-anchor="middle">Hilos del bloque</text>
+<text x="610" y="76" class="t t-s t-m" text-anchor="middle">32 × 32 = 1.024</text>
+<path d="M610 84L610 520" class="vida"/>
+<path d="M110 118L358 118" class="ln s-fis" style="stroke-width:3" marker-end="url(#a10d3-fis)"/>
+<text x="235" y="111" class="t t-s t-b" text-anchor="middle">① cada hilo trae 1 de A y 1 de B</text>
+<text x="235" y="132" class="t t-s t-m" text-anchor="middle">2.048 lecturas globales, coalescidas</text>
+<rect x="525" y="164" width="170" height="40" rx="4" class="c-enl"/>
+<text x="610" y="181" class="t t-s t-b t-mono" text-anchor="middle">② __syncthreads()</text>
+<text x="610" y="196" class="t t-s t-m" text-anchor="middle">todos terminaron de cargar</text>
+<path d="M360 258L608 258" class="ln s-red" style="stroke-width:2" marker-end="url(#a10d3-red)"/>
+<text x="485" y="251" class="t t-s t-b" text-anchor="middle">③ cada hilo lee 32 + 32 y</text>
+<text x="485" y="272" class="t t-s t-b" text-anchor="middle">hace 32 multiplicaciones-sumas</text>
+<text x="235" y="262" class="t t-s t-m" text-anchor="middle">1.024 hilos × 64 lecturas</text>
+<text x="235" y="278" class="t t-s t-m" text-anchor="middle">compartidas: rápidas</text>
+<rect x="525" y="324" width="170" height="40" rx="4" class="c-enl"/>
+<text x="610" y="341" class="t t-s t-b t-mono" text-anchor="middle">④ __syncthreads()</text>
+<text x="610" y="356" class="t t-s t-m" text-anchor="middle">nadie pisa lo que otros usan</text>
+<path d="M610 398L150 398" class="ln ln-d"/>
+<text x="360" y="391" class="t t-s t-b" text-anchor="middle">⑤ siguiente vuelta: t + 32, y vuelta a ①</text>
+<text x="360" y="412" class="t t-s t-m" text-anchor="middle">n / 32 vueltas en total (32 con n = 1.024)</text>
+<path d="M610 470L112 470" class="ln s-enl" style="stroke-width:3" marker-end="url(#a10d3-enl)"/>
+<text x="360" y="463" class="t t-s t-b" text-anchor="middle">⑥ C[fila, columna] = acumulador</text>
+<text x="360" y="484" class="t t-s t-m" text-anchor="middle">una escritura global por hilo</text>
+<rect x="720" y="98" width="130" height="56" rx="4" class="c-fis"/>
+<text x="785" y="120" class="t t-s t-b" text-anchor="middle">global:</text>
+<text x="785" y="138" class="t t-s" text-anchor="middle">2 por hilo y vuelta</text>
+<rect x="720" y="240" width="130" height="56" rx="4" class="c-red"/>
+<text x="785" y="262" class="t t-s t-b" text-anchor="middle">compartida:</text>
+<text x="785" y="280" class="t t-s" text-anchor="middle">64 por hilo y vuelta</text>
+<text x="722" y="330" class="t t-s t-m">Cada dato global</text>
+<text x="722" y="346" class="t t-s t-m">se usa 32 veces</text>
+</svg></div><figcaption><b>Una vuelta de la multiplicación por bloques.</b> Tres participantes: la memoria global, la memoria compartida y los 1.024 hilos de un bloque. ① Cada hilo trae un elemento de A y uno de B a la memoria compartida: 2.048 lecturas globales coalescidas. ② <code>__syncthreads()</code>: todos terminaron de cargar. ③ Cada hilo lee 32 + 32 números de la memoria compartida y hace 32 multiplicaciones-sumas. ④ Otra barrera: nadie sobrescribe lo que otros aún usan. ⑤ Se repite con el siguiente par de bloques, n/32 vueltas en total. ⑥ Al final, cada hilo escribe su resultado en C. A la derecha, el conteo: 2 lecturas globales por hilo y vuelta, y 64 compartidas.</figcaption></figure><div class="prose"><p>La cuenta es la del capítulo 3: cada número que sube a la memoria compartida se usa <b>32 veces</b>, así que el tráfico a la memoria global baja 32 veces: de <span class="math">2n</span> lecturas por resultado a <span class="math">2n/32</span>. Con <span class="math">n = 1.024</span> son 268 MB en vez de 8,6 GB. En el modelo, la intensidad pasa a <span class="math">b/4 = 8</span> FLOP/B para un bloque de <span class="math">b</span> y un techo de <span class="math">320 \cdot 8 = 2.560</span> GFLOP/s en la T4.</p><p>El laboratorio siguiente deja mover el tamaño del bloque y ver qué se gana y qué se paga: un bloque más grande reutiliza más, pero usa más memoria compartida y más hilos por bloque.</p></div><div class="lab" id="10-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Bloques en memoria compartida: mueve el tamaño del bloque y mira la reutilización de datos y la ocupación</h3></div><p class="hint">Empieza con b = 32: ocho FLOP por byte, 8 KiB de memoria compartida y una ocupación del 100 %. Baja a b = 16 y a b = 8: el tráfico de memoria global sube 2 y 4 veces. Elige b = 4 y mira cómo la ocupación cae al 25 % y la mitad de los carriles de cada <i>warp</i> quedan ociosos. Elige b = 64: el bloque tiene 4.096 hilos y no se puede lanzar. Mueve la vuelta del bucle para ver qué bloques de <span class="math">A</span> y <span class="math">B</span> entran en la memoria compartida. La fila «Contado en tu navegador» hace de verdad una multiplicación de 128 × 128 por bloques y cuenta sus lecturas globales.</p><style>
+[id="10-lab-2"] .c10b-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="10-lab-2"] .c10b-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="10-lab-2"] .c10b-svg .m{fill:var(--muted)}
+[id="10-lab-2"] table.c10b-t{border-collapse:collapse;font:500 .8rem var(--f-mono);width:100%}
+[id="10-lab-2"] table.c10b-t td,[id="10-lab-2"] table.c10b-t th{border:1px solid var(--line);padding:3px 6px;text-align:left;white-space:normal}
+[id="10-lab-2"] table.c10b-t th{font:700 .72rem var(--f-display);color:var(--muted);text-align:left}
+[id="10-lab-2"] td.c10b-mal{color:var(--c-apl);font-weight:700}
+</style>
+<div class="opciones">
+  <label>Tamaño del bloque (b × b hilos)<select id="c10b-b">
+    <option value="4">4 × 4</option><option value="8">8 × 8</option><option value="16">16 × 16</option><option value="32" selected>32 × 32</option><option value="64">64 × 64</option>
+  </select></label>
+  <label>Tamaño de la matriz (n × n)<select id="c10b-n">
+    <option value="256">256</option><option value="512">512</option><option value="1024" selected>1.024</option><option value="2048">2.048</option><option value="4096">4.096</option>
+  </select></label>
+</div>
+<div class="ctls">
+  <label class="ctl">Vuelta del bucle sobre los bloques <output id="c10b-t-o">1</output><input id="c10b-t" type="range" min="0" max="3" step="1" value="0"></label>
+</div>
+<svg class="c10b-svg" id="c10b-svg" viewBox="0 0 640 250" role="img" aria-label="Las matrices A, B y C partidas en bloques: el bloque de C que calcula un grupo de hilos, y los bloques de A y B que carga en la vuelta elegida"></svg>
+<div class="legend"><span><i style="background:var(--c-enl)"></i>bloque de C que calcula un grupo de hilos</span><span><i style="background:var(--c-tra)"></i>bloques que se cargarán en la memoria compartida (esta vuelta)</span><span><i style="background:var(--c-tra-s)"></i>los demás de su franja</span></div>
+<div class="tbl"><table class="c10b-t" id="c10b-tab"></table></div>
+<div class="readout texto" id="c10b-out" aria-live="polite"></div></div><div class="prose"><p>El resultado medido sorprende por lo pequeño: <b>2.980,3 GFLOP/s, el 12,8 % de cuBLAS</b>, solo 1,5 veces el paso 2. Boehm lo explica en dos frases: el paso anterior ya tenía buenas tasas de acierto de la caché L1 (la reutilización ya estaba, a medias, en la caché, y el <i>tiling</i> la hizo explícita) y ahora los <i>warps</i> se detienen esperando a la memoria compartida. Es el segundo cuello de botella: cada FMA necesita <b>dos lecturas</b> de memoria compartida (<code>As[ty][k]</code> y <code>Bs[k][tx]</code>) para hacer 2 FLOP. Un SM (<i>streaming multiprocessor</i>, multiprocesador de flujo) de la T4 hace 64 FMA por ciclo, pero su memoria compartida (32 bancos) entrega 32 palabras por ciclo; cada instrucción de un <i>warp</i>, aun la difundida, ocupa un ciclo de la memoria compartida: dos lecturas por cada 32 FMA son 16 FMA por ciclo, el 25 % del pico, por mucho que la memoria global ya no estorbe. La aritmética está esperando a la memoria <b>más cercana</b>.</p></div></section>
+<section><h2>Paso 4: varios resultados por hilo y bloques en registros</h2><div class="analogia"><b>Imagínalo así</b><p>Un cocinero que toma un ingrediente de la mesa para preparar un solo plato pasa más tiempo yendo a la mesa que cocinando. Uno que toma ocho ingredientes de una lista y ocho de otra, y con ellos prepara las 64 combinaciones posibles, los tiene en las manos todo el tiempo: ya no viaja a la mesa. Las manos del cocinero son los registros.</p></div><div class="prose"><p>La solución al cuello de botella es que <b>cada hilo calcule más de un resultado</b>. Un hilo que calcula un bloque de <span class="math">8 \times 8</span> de <span class="math">C</span> lee, en cada paso <span class="math">k</span>, 8 números de una columna de <span class="math">A</span> y 8 de una fila de <span class="math">B</span> de la memoria compartida y los guarda en <b>registros</b> (la memoria más rápida, privada de cada hilo). Con esos 16 números hace el <b>producto exterior</b>: 64 multiplicaciones-sumas, todas entre registros. Son 16 lecturas de memoria compartida por 64 FMA: <b>0,25 lecturas por FMA</b> en vez de 2.</p></div><figure class="fig fig-esquema" id="10-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:700px" role="img" aria-label="Bloques en registros. Un bloque de 128 por 128 de C se reparte entre 256 hilos en una rejilla de 16 por 16; cada hilo calcula un bloque de 8 por 8 resultados. En cada paso k, el hilo lee 8 números de A y 8 de B de la memoria compartida a registros y hace el producto exterior: 64 multiplicaciones-sumas con 16 lecturas, 0,25 lecturas compartidas por operación. Con bloques de 32 por 32 y un resultado por hilo eran 2 lecturas por operación; con 8 resultados en una columna, 1,125." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d4-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d4-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d4-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d4-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d4-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">BLOQUES EN REGISTROS: CADA HILO CALCULA 8 × 8 RESULTADOS</text>
+<rect x="30" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="60" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="73" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="86" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="99" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="112" width="12" height="12" rx="1" class="c-apl"/>
+<rect x="108" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="112" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="125" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="138" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="151" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="164" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="177" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="190" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="203" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="216" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="229" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="242" width="12" height="12" rx="1" class="caja"/>
+<rect x="30" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="43" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="56" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="69" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="82" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="95" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="108" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="121" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="134" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="147" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="160" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="173" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="186" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="199" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="212" y="255" width="12" height="12" rx="1" class="caja"/>
+<rect x="225" y="255" width="12" height="12" rx="1" class="caja"/>
+<text x="30" y="286" class="t t-s t-b">Bloque de C: 128 × 128</text>
+<text x="30" y="302" class="t t-s t-m">256 hilos en una rejilla de 16 × 16</text>
+<text x="30" y="318" class="t t-s t-m">cada casilla = un hilo con 8 × 8 resultados</text>
+<path d="M108 112L300 100" class="ln ln-d"/>
+<path d="M108 124L300 252" class="ln ln-d"/>
+<text x="350" y="90" class="t t-s t-b">Un hilo, un paso k:</text>
+<rect x="374" y="130" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="152" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="174" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="196" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="218" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="240" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="262" width="20" height="20" rx="2" class="c-tra"/>
+<rect x="374" y="284" width="20" height="20" rx="2" class="c-tra"/>
+<text x="370" y="122" class="t t-s t-mono" text-anchor="middle">ra[8]</text>
+<text x="370" y="320" class="t t-s t-m" text-anchor="middle">de A</text>
+<rect x="410" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="432" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="454" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="476" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="498" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="520" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="542" y="98" width="20" height="20" rx="2" class="c-red"/>
+<rect x="564" y="98" width="20" height="20" rx="2" class="c-red"/>
+<text x="498" y="92" class="t t-s t-mono" text-anchor="middle">rb[8] (de B)</text>
+<rect x="410" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="130" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="152" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="174" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="196" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="218" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="240" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="262" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="410" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="432" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="454" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="476" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="498" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="520" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="542" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<rect x="564" y="284" width="20" height="20" rx="2" class="c-apl"/>
+<text x="374" y="342" class="t t-s t-mono">acc[8][8] += ra[m] · rb[q]</text>
+<text x="374" y="358" class="t t-s t-m">64 multiplicaciones-sumas por paso</text>
+<text x="640" y="70" class="t t-s t-b">Lecturas compartidas por operación</text>
+<rect x="640" y="84" width="200" height="52" rx="4" class="caja"/>
+<text x="648" y="104" class="t t-s">1 resultado por hilo (paso 3)</text>
+<text x="648" y="124" class="t t-b k-enl">2</text>
+<rect x="640" y="146" width="200" height="52" rx="4" class="caja"/>
+<text x="648" y="166" class="t t-s">8 en una columna (kernel 4)</text>
+<text x="648" y="186" class="t t-b k-enl">9/8 = 1,125</text>
+<rect x="640" y="208" width="200" height="52" rx="4" class="caja"/>
+<text x="648" y="228" class="t t-s">8 × 8 (kernel 5)</text>
+<text x="648" y="248" class="t t-b k-enl">16/64 = 0,25</text>
+<text x="640" y="290" class="t t-s t-m">Menos lecturas por operación</text>
+<text x="640" y="306" class="t t-s t-m">= menos presión sobre la</text>
+<text x="640" y="322" class="t t-s t-m">memoria compartida</text>
+<text x="30" y="430" class="t t-s t-m">Los kernels 4 y 5 son los de Boehm; el modelo de lecturas (1,125 y 0,25) es el suyo.</text>
+<text x="30" y="448" class="t t-s t-m">Con BK = 8, cada vuelta carga 8 × 128 = 1.024 números de A y otros 1.024 de B.</text>
+</svg></div><figcaption><b>Bloques en registros.</b> A la izquierda, un bloque de 128 × 128 de C repartido entre 256 hilos en una rejilla de 16 × 16; cada hilo calcula un bloque de 8 × 8 resultados. En el centro, lo que hace un hilo en un paso k: lee <code>ra[8]</code> de A y <code>rb[8]</code> de B a registros y acumula <code>acc[8][8] += ra[m] · rb[q]</code>, 64 multiplicaciones-sumas. A la derecha, las lecturas de memoria compartida por operación: 2 con un resultado por hilo, 9/8 = 1,125 con 8 resultados en una columna (kernel 4 de Boehm) y 16/64 = 0,25 con 8 × 8 (kernel 5).</figcaption></figure><div class="prose"><p>El <i>kernel</i> completo tiene unos parámetros que conviene nombrar: el bloque de <span class="math">C</span> es de <span class="math">BM \times BN = 128 \times 128</span>, el avance en <span class="math">k</span> de <span class="math">BK = 8</span>, y cada hilo calcula <span class="math">TM \times TN = 8 \times 8</span>. Con 256 hilos por bloque:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#define BM 128</span>
+<span class="ln">#define BN 128</span>
+<span class="ln">#define BK 8</span>
+<span class="ln">#define TM 8</span>
+<span class="ln">#define TN 8</span>
+<span class="ln">__global__ void matmul_registros(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    __shared__ float As[BK * BM];                       // A transpuesta: As[k * BM + i]</span>
+<span class="ln">    __shared__ float Bs[BK * BN];</span>
+<span class="ln">    int tid = threadIdx.x;                              // 256 hilos, un bloque unidimensional</span>
+<span class="ln">    int tc = tid % (BN / TN), tr = tid / (BN / TN);     // lugar del hilo en la rejilla de 16 x 16</span>
+<span class="ln">    A += blockIdx.y * BM * n;  B += blockIdx.x * BN;  C += blockIdx.y * BM * n + blockIdx.x * BN;</span>
+<span class="ln">    float acc[TM][TN] = {0};</span>
+<span class="ln">    float ra[TM], rb[TN];</span>
+<span class="ln">    for (int k0 = 0; k0 &lt; n; k0 += BK) {</span>
+<span class="ln">        for (int s = tid; s &lt; BM * BK; s += 256) As[(s % BK) * BM + s / BK] = A[(s / BK) * n + k0 + s % BK];</span>
+<span class="ln">        for (int s = tid; s &lt; BK * BN; s += 256) Bs[s] = B[(k0 + s / BN) * n + s % BN];</span>
+<span class="ln">        __syncthreads();</span>
+<span class="ln">        for (int k = 0; k &lt; BK; k++) {</span>
+<span class="ln">            for (int m = 0; m &lt; TM; m++) ra[m] = As[k * BM + tr * TM + m];   // 8 lecturas compartidas</span>
+<span class="ln">            for (int q = 0; q &lt; TN; q++) rb[q] = Bs[k * BN + tc * TN + q];   // 8 lecturas compartidas</span>
+<span class="ln">            for (int m = 0; m &lt; TM; m++)</span>
+<span class="ln">                for (int q = 0; q &lt; TN; q++) acc[m][q] += ra[m] * rb[q];     // 64 multiplicaciones-sumas</span>
+<span class="ln">        }</span>
+<span class="ln">        __syncthreads();</span>
+<span class="ln">    }</span>
+<span class="ln">    for (int m = 0; m &lt; TM; m++)</span>
+<span class="ln">        for (int q = 0; q &lt; TN; q++) C[(tr * TM + m) * n + tc * TN + q] = acc[m][q];</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 28 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Es una versión simplificada de la de Boehm (sin vectorizar y exige que <span class="math">n</span> sea múltiplo de 128). El precio es de registros: cada hilo guarda 64 acumuladores y 16 valores, más de 80 de los 255 registros que permite un hilo, y esos registros se restan de los 65.536 de cada SM: cuantos más registros usa cada hilo, menos hilos caben a la vez (menor <b>ocupación</b>), y menos latencia queda escondida. Es una compensación, no un regalo: se gana reutilización y se pierde paralelismo; el capítulo 8 explicó por qué todavía conviene.</p><p>Los resultados de Boehm: con 8 resultados por hilo en una columna, 1D, <b>8.474,7 GFLOP/s (36,5 % de cuBLAS)</b>, 2,8 veces el paso 3; con el bloque de 8 × 8 en 2D, <b>15.971,7 GFLOP/s (68,7 %)</b>, otras 1,9 veces. De 12,8 % a 68,7 % con una sola idea, aplicada dos veces. En el modelo de la T4, desde este punto la memoria global ya no es el límite: con 128 × 128 la intensidad es de 32 FLOP/B, pasado el quiebre de 25,3.</p></div></section>
+<section><h2>Paso 5: vectorizar las cargas y usar los núcleos tensoriales</h2><div class="prose"><p>Queda trabajo fino. <b>Vectorizar las cargas</b> significa leer de la memoria con instrucciones de 128 bits en lugar de 32: en CUDA, con el tipo <code>float4</code>, un solo hilo trae 4 números consecutivos en una instrucción (la dirección debe ser múltiplo de 16 bytes). Es el equivalente en GPU del SIMD (<i>single instruction, multiple data</i>, una instrucción sobre varios datos) del capítulo 6: menos instrucciones para mover los mismos bytes. Se aplica a las cargas de la memoria global y, si <span class="math">A</span> se guarda transpuesta en la compartida como en el <i>kernel</i> de arriba, también a las de la compartida.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">float4 v = reinterpret_cast&lt;const float4 *&gt;(&amp;B[(k0 + s / BN) * n + s % BN])[0];   // 4 floats en una carga de 128 bits</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Boehm midió con ello <b>18.237,3 GFLOP/s (78,4 %)</b>: un 14 % más. Todavía vienen dos peldaños de su escalera: el <b>ajuste automático</b> (<i>autotuning</i>), que prueba tamaños de <span class="math">BM</span>, <span class="math">BN</span>, <span class="math">BK</span>, <span class="math">TM</span> y <span class="math">TN</span> y se queda con los mejores para cada GPU (<b>19.721,0 GFLOP/s, 84,8 %</b>), y el <b><i>warptiling</b></i>, que añade un nivel más a la jerarquía: cada <i>warp</i> calcula su propio bloque dentro del bloque de hilos (<b>21.779,3 GFLOP/s, 93,7 %</b>). Cada nivel de bloques (bloque, <i>warp</i>, hilo) coincide con un nivel de la memoria (global, compartida, registros).</p><p>Todo lo anterior usa los núcleos <b>CUDA</b>, los que hacen un FMA de 32 bits por ciclo. Desde Volta (2017) las GPU de NVIDIA tienen además <b>núcleos tensoriales</b> (<i>tensor cores</i>), unidades que multiplican de un golpe bloques pequeños de matrices: en una instrucción, un <i>warp</i> completo calcula <span class="math">D = A \cdot B + C</span> sobre bloques de 16 × 16 con entradas de 16 bits (FP16, <i>half precision</i>, media precisión) y acumulación en 32. La T4 tiene 320 y rinde 65 TFLOP/s en FP16, <b>ocho veces</b> los 8,1 TFLOP/s de los núcleos CUDA en FP32. Se programan con la API (<i>Application Programming Interface</i>, interfaz de programación) de <i>warp</i> de matrices (<code>nvcuda::wmma</code>) o, mejor, a través de bibliotecas.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;mma.h&gt;</span>
+<span class="ln">using namespace nvcuda;</span>
+<span class="ln">// Un warp calcula un bloque de 16 x 16 de C; A y B son half (FP16), el acumulador es float</span>
+<span class="ln">wmma::fragment&lt;wmma::matrix_a, 16, 16, 16, half, wmma::row_major&gt; fa;</span>
+<span class="ln">wmma::fragment&lt;wmma::matrix_b, 16, 16, 16, half, wmma::row_major&gt; fb;</span>
+<span class="ln">wmma::fragment&lt;wmma::accumulator, 16, 16, 16, float&gt; fc;</span>
+<span class="ln">wmma::fill_fragment(fc, 0.0f);</span>
+<span class="ln">for (int k = 0; k &lt; n; k += 16) {</span>
+<span class="ln">    wmma::load_matrix_sync(fa, A + fila * n + k, n);</span>
+<span class="ln">    wmma::load_matrix_sync(fb, B + k * n + col, n);</span>
+<span class="ln">    wmma::mma_sync(fc, fa, fb, fc);                    // 16 x 16 x 16 multiplicaciones-sumas en una instrucción</span>
+<span class="ln">}</span>
+<span class="ln">wmma::store_matrix_sync(C + fila * n + col, fc, n, wmma::mem_row_major);</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Los tensoriales cambian de nuevo el panorama del <i>roofline</i>: el techo de cómputo sube a 65.000 GFLOP/s, y el quiebre se corre a <span class="math">65.000 / 320 \approx 203</span> FLOP/B. Con FP16, un bloque de 128 × 128 tiene una intensidad de 64 FLOP/B (los datos son la mitad de grandes), muy por debajo del nuevo quiebre: <b>la memoria vuelve a ser el límite</b>. Por eso las bibliotecas usan bloques mayores y más niveles de reutilización. El precio es la precisión: se entrena y se infiere con formatos de 16 bits o menos (FP16; BF16, <i>bfloat16</i>, de 16 bits con el rango de FP32; y, en GPU más recientes, TF32, <i>TensorFloat-32</i>, y FP8, de 8 bits), un tema del capítulo 12.</p></div></section>
+<section><h2>Comparar con cuBLAS y con el <i>roofline</i>: cuánto queda</h2><div class="prose"><p>El último peldaño es la <b>biblioteca</b>: <code>cuBLAS</code>, de NVIDIA, que contiene <i>kernels</i> escritos y ajustados por ingenieros para cada arquitectura y cada tamaño. En la medición de Boehm rinde <b>23.249,6 GFLOP/s</b>, y es la referencia del 100 %.</p></div><figure class="fig fig-comparacion" id="10-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 420" style="min-width:700px" role="img" aria-label="Barras con los GFLOP/s publicados por Simon Boehm para multiplicar matrices de 4092 por 4092 en FP32: ingenuo 309,0 (1,3 por ciento de cuBLAS), coalescido 1.986,5 (8,5), memoria compartida 2.980,3 (12,8), registros 1D 8.474,7 (36,5), registros 2D 15.971,7 (68,7), cargas vectorizadas 18.237,3 (78,4), autotuning 19.721,0 (84,8), warptiling 21.779,3 (93,7) y cuBLAS 23.249,6 (100). Cifras de ese autor y de su GPU, no de la T4." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d5-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">LA ESCALERA DE BOEHM: GFLOP/s EN FP32, MATRICES DE 4092 (CIFRAS PUBLICADAS)</text>
+<text x="20" y="63" class="t t-s t-b">1 Ingenuo</text>
+<rect x="190" y="44" width="6.56625" height="28" rx="2" class="c-tra"/>
+<text x="204.566" y="63" class="t t-s t-b">309,0  (1,3 %)</text>
+<text x="20" y="101" class="t t-s t-b">2 Coalescido</text>
+<rect x="190" y="82" width="42.2131" height="28" rx="2" class="c-tra"/>
+<text x="240.213" y="101" class="t t-s t-b">1.986,5  (8,5 %)</text>
+<text x="20" y="139" class="t t-s t-b">3 Memoria compartida</text>
+<rect x="190" y="120" width="63.3314" height="28" rx="2" class="c-tra"/>
+<text x="261.331" y="139" class="t t-s t-b">2.980,3  (12,8 %)</text>
+<text x="20" y="177" class="t t-s t-b">4 Registros 1D</text>
+<rect x="190" y="158" width="180.087" height="28" rx="2" class="c-tra"/>
+<text x="378.087" y="177" class="t t-s t-b">8.474,7  (36,5 %)</text>
+<text x="20" y="215" class="t t-s t-b">5 Registros 2D</text>
+<rect x="190" y="196" width="339.399" height="28" rx="2" class="c-tra"/>
+<text x="537.399" y="215" class="t t-s t-b">15.971,7  (68,7 %)</text>
+<text x="20" y="253" class="t t-s t-b">6 Cargas vectorizadas</text>
+<rect x="190" y="234" width="387.543" height="28" rx="2" class="c-tra"/>
+<text x="585.543" y="253" class="t t-s t-b">18.237,3  (78,4 %)</text>
+<text x="20" y="291" class="t t-s t-b">9 Autotuning</text>
+<rect x="190" y="272" width="419.071" height="28" rx="2" class="c-tra"/>
+<text x="617.071" y="291" class="t t-s t-b">19.721,0  (84,8 %)</text>
+<text x="20" y="329" class="t t-s t-b">10 Warptiling</text>
+<rect x="190" y="310" width="462.81" height="28" rx="2" class="c-tra"/>
+<text x="660.81" y="329" class="t t-s t-b">21.779,3  (93,7 %)</text>
+<text x="20" y="367" class="t t-s t-b k-enl">cuBLAS</text>
+<rect x="190" y="348" width="494.054" height="28" rx="2" class="c-enl"/>
+<text x="692.054" y="367" class="t t-s t-b">23.249,6  (100,0 %)</text>
+<text x="20" y="400" class="t t-s t-m">Autor: Simon Boehm, siboehm.com/articles/22/CUDA-MMM. Porcentaje: relativo a cuBLAS en esa misma GPU. No son cifras de la T4 y no se comparan con las del modelo.</text>
+</svg></div><figcaption><b>La escalera de Boehm.</b> Nueve barras con los GFLOP/s publicados para matrices de 4092 × 4092 en FP32, y entre paréntesis el porcentaje de cuBLAS: kernel 1 ingenuo, 309,0 (1,3 %); 2 coalescido, 1.986,5 (8,5 %); 3 memoria compartida, 2.980,3 (12,8 %); 4 registros 1D, 8.474,7 (36,5 %); 5 registros 2D, 15.971,7 (68,7 %); 6 cargas vectorizadas, 18.237,3 (78,4 %); 9 <i>autotuning</i>, 19.721,0 (84,8 %); 10 <i>warptiling</i>, 21.779,3 (93,7 %); y cuBLAS, 23.249,6 (100 %). Son cifras de Simon Boehm en su GPU, no de la T4.</figcaption></figure><div class="prose"><p>El panorama de la escalera es clarísimo. De la primera versión a cuBLAS hay un factor de 75 (23.249,6 / 309,0). Casi 70 de los 100 puntos (de 1,3 % a 68,7 %) se ganan con tres ideas de memoria: coalescer, compartir y reusar en registros. Lo que sigue (vectorizar, ajustar, <i>warptiling</i>) son los últimos 30 puntos, a un costo creciente de ingeniería. Boehm no usa núcleos tensoriales en su escalera, y cuBLAS solo los usa en modos de precisión reducida.</p><p>Para ubicarlo en el <i>roofline</i> hay que ir al tráfico de memoria. El artículo mide que cuBLAS carga unos 500 MB de la memoria global en total (para 4092 × 4092 el mínimo son 268 MB, según el artículo, de modo que cuBLAS mueve menos de dos veces el mínimo) y alcanza unos 245 FLOP/B. El modelo de la T4 de este capítulo cuenta lo mismo para <span class="math">n = 1.024</span> y para cada paso, en bytes de memoria global por FMA y en el tiempo que la memoria necesita.</p></div><figure class="fig fig-comparacion" id="10-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 430" style="min-width:700px" role="img" aria-label="Barras en escala logarítmica con el tiempo que la memoria global necesita para mover los datos de una multiplicación de 1024 por 1024 en la T4 (modelo, 320 GB/s). 1 Ingenuo (sectores): 35.433,5 MB, 110,730 ms; 2 Coalescido: 5.368,7 MB, 16,777 ms; 3 Memoria compartida (32): 268,4 MB, 0,839 ms; 4 Registros 1D (64 × 64): 134,2 MB, 0,419 ms; 5 Registros 2D (128 × 128): 67,1 MB, 0,210 ms; + Tensoriales FP16 (128 × 128): 33,6 MB, 0,105 ms; Ideal (cada matriz una vez): 12,6 MB, 0,039 ms. Línea de referencia: el cómputo al pico FP32, 0,265 ms. Desde el paso 5 la memoria deja de ser el límite en FP32." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a10d6-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a10d6-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a10d6-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a10d6-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a10d6-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">TIEMPO DE MEMORIA GLOBAL, N = 1024, MODELO DE LA T4 (ESCALA LOGARÍTMICA)</text>
+<path d="M318.15 44L318.15 352" class="ln" style="stroke:var(--grid)"/>
+<text x="318.15" y="368" class="t t-xs t-m" text-anchor="middle">0,10 ms</text>
+<path d="M415.65 44L415.65 352" class="ln" style="stroke:var(--grid)"/>
+<text x="415.65" y="368" class="t t-xs t-m" text-anchor="middle">1 ms</text>
+<path d="M513.15 44L513.15 352" class="ln" style="stroke:var(--grid)"/>
+<text x="513.15" y="368" class="t t-xs t-m" text-anchor="middle">10 ms</text>
+<path d="M610.65 44L610.65 352" class="ln" style="stroke:var(--grid)"/>
+<text x="610.65" y="368" class="t t-xs t-m" text-anchor="middle">100 ms</text>
+<text x="20" y="67" class="t t-s t-b">1 Ingenuo (sectores)</text>
+<rect x="250" y="48" width="364.965" height="28" rx="2" class="c-apl"/>
+<text x="660" y="67" class="t t-s t-b">110,7 ms · 35.433 MB</text>
+<text x="20" y="109" class="t t-s t-b">2 Coalescido</text>
+<rect x="250" y="90" width="285.06" height="28" rx="2" class="c-apl"/>
+<text x="660" y="109" class="t t-s t-b">16,8 ms · 5.369 MB</text>
+<text x="20" y="151" class="t t-s t-b">3 Memoria compartida (32)</text>
+<rect x="250" y="132" width="158.209" height="28" rx="2" class="c-apl"/>
+<text x="660" y="151" class="t t-s t-b">0,839 ms · 268 MB</text>
+<text x="20" y="193" class="t t-s t-b">4 Registros 1D (64 × 64)</text>
+<rect x="250" y="174" width="128.859" height="28" rx="2" class="c-apl"/>
+<text x="660" y="193" class="t t-s t-b">0,419 ms · 134 MB</text>
+<text x="20" y="235" class="t t-s t-b">5 Registros 2D (128 × 128)</text>
+<rect x="250" y="216" width="99.5085" height="28" rx="2" class="c-enl"/>
+<text x="660" y="235" class="t t-s t-b">0,210 ms · 67 MB</text>
+<text x="20" y="277" class="t t-s t-b">+ Tensoriales FP16 (128 × 128)</text>
+<rect x="250" y="258" width="70.1581" height="28" rx="2" class="c-enl"/>
+<text x="660" y="277" class="t t-s t-b">0,105 ms · 34 MB</text>
+<text x="20" y="319" class="t t-s t-b">Ideal (cada matriz una vez)</text>
+<rect x="250" y="300" width="28.6261" height="28" rx="2" class="c-fis"/>
+<text x="660" y="319" class="t t-s t-b">0,039 ms · 13 MB</text>
+<path d="M359.435 40L359.435 352" class="ln s-warm" style="stroke-width:2;stroke-dasharray:6 4"/>
+<text x="365.435" y="40" class="t t-s t-b k-warm">cómputo al pico FP32: 0,265 ms</text>
+<text x="20" y="400" class="t t-s t-m">Rojo: la memoria es más lenta que el cálculo (limitado por memoria). Verde: el cálculo manda. Modelo de la T4 con 320 GB/s y 8,1 TFLOP/s; no es una medición.</text>
+</svg></div><figcaption><b>El tiempo de la memoria global en cada paso (modelo de la T4, n = 1.024, escala logarítmica).</b> Siete barras con el tiempo que 320 GB/s necesitan para mover los datos de cada versión, y una línea vertical en 0,265 ms, lo que tarda el cálculo al pico FP32. Ingenuo: 33 B por FMA, 35,4 GB, 110,7 ms. Coalescido: 5 B por FMA, 5,4 GB, 16,8 ms. Memoria compartida con bloque de 32: 0,25 B por FMA, 268 MB, 0,84 ms. Registros 1D con bloque de 64 × 64: 0,125 B, 134 MB, 0,42 ms. Registros 2D con bloque de 128 × 128: 0,0625 B, 67 MB, 0,21 ms. Con núcleos tensoriales en FP16 y el mismo bloque: 0,03125 B, 34 MB, 0,105 ms. El ideal, cada matriz una vez: 12,6 MB, 0,039 ms. Desde el registro 2D, la memoria es más rápida que el cálculo FP32.</figcaption></figure><div class="prose"><p>El gráfico dice qué pasa en cada peldaño: los primeros bajan el tiempo de memoria de 110 ms a menos de 1 ms, y con el bloque de 128 × 128 la memoria ya no es el cuello (0,21 ms frente a los 0,265 del cálculo); a partir de ahí, lo que importa es <b>no perder los ciclos de la aritmética</b>: cargas vectorizadas, buena planificación, ocupación. Con núcleos tensoriales el cómputo cae a 0,033 ms y la memoria vuelve a ser el límite. Los números del modelo son cotas; los de Boehm, mediciones de otra GPU: lo que se compara es el orden y la razón de cada salto, no los valores absolutos.</p></div><div class="lab" id="10-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>La escalera de optimizaciones: activa cada peldaño y mira el tiempo, los GFLOP/s y el punto en el <i>roofline</i></h3></div><p class="hint">Mueve el control «Peldaños activados» de 1 a 9. A la izquierda crecen las barras de GFLOP/s publicados por Boehm; a la derecha, cada peldaño aparece en el <i>roofline</i> de la T4 según los bytes de memoria global por FMA del modelo, y la lectura compara con el paso anterior. Con 9 aparece el punto T de los núcleos tensoriales. Debajo, el botón «Medir tres versiones en este navegador» mide los tres primeros peldaños (ingenuo, coalescido y bloques de 16 × 16) con WebGPU en tu GPU; si tu navegador no tiene WebGPU, mide en JavaScript las tres versiones de la CPU (<i>Central Processing Unit</i>, unidad central de procesamiento) del capítulo 3 (<code>ijk</code>, <code>ikj</code> y bloques) y lo dice.</p><style>
+[id="10-lab-1"] .c10a-par{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+[id="10-lab-1"] .c10a-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="10-lab-1"] .c10a-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="10-lab-1"] .c10a-svg .m{fill:var(--muted)}
+[id="10-lab-1"] table.c10a-t{border-collapse:collapse;font:500 .78rem var(--f-mono);width:100%}
+[id="10-lab-1"] table.c10a-t td,[id="10-lab-1"] table.c10a-t th{border:1px solid var(--line);padding:3px 6px;text-align:right;white-space:nowrap}
+[id="10-lab-1"] table.c10a-t th{font:700 .72rem var(--f-display);color:var(--muted);text-align:left}
+[id="10-lab-1"] table.c10a-t tr.off td,[id="10-lab-1"] table.c10a-t tr.off th{opacity:.4}
+[id="10-lab-1"] table.c10a-t tr.on td,[id="10-lab-1"] table.c10a-t tr.on th{background:var(--c-tra-s)}
+[id="10-lab-1"] .c10a-modo{font:600 .82rem var(--f-display);padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--paper)}
+[id="10-lab-1"] .c10a-modo.gpu{border-color:var(--c-enl);background:var(--c-enl-s)}
+[id="10-lab-1"] .c10a-modo.cpu{border-color:var(--c-fis);background:var(--c-fis-s)}
+@media (max-width:640px){[id="10-lab-1"] .c10a-par{grid-template-columns:1fr}}
+</style>
+<div class="ctls">
+  <label class="ctl">Peldaños activados <output id="c10a-k-o">1 de 9</output><input id="c10a-k" type="range" min="1" max="9" step="1" value="1"></label>
+</div>
+<div class="c10a-par">
+  <svg class="c10a-svg" id="c10a-barras" viewBox="0 0 400 300" role="img" aria-label="Barras con los GFLOP/s publicados por Simon Boehm para cada paso de la multiplicación de matrices"></svg>
+  <svg class="c10a-svg" id="c10a-roof" viewBox="0 0 400 300" role="img" aria-label="El modelo roofline de la T4 con el punto de cada paso según su intensidad aritmética"></svg>
+</div>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>paso activado</span><span><i style="background:var(--line)"></i>paso aún sin activar</span><span><i style="background:var(--c-apl)"></i>techo del modelo en la T4 (no es una medición)</span></div>
+<div class="tbl"><table class="c10a-t" id="c10a-t"></table></div>
+<div class="readout texto" id="c10a-out" aria-live="polite"></div>
+<div class="c10a-modo" id="c10a-modo" aria-live="polite">Comprobando si este navegador tiene WebGPU…</div>
+<div class="opciones">
+  <label>Tamaño de la matriz para medir aquí<select id="c10a-n"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1.024 × 1.024</option></select></label>
+</div>
+<div class="btns"><button type="button" class="primary" id="c10a-med">Medir tres versiones en este navegador</button></div>
+<div class="tbl"><table class="c10a-t" id="c10a-tm"></table></div>
+<div class="readout texto" id="c10a-outm" aria-live="polite"></div></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Corre las versiones del capítulo en Colab y perfila la mejor con Nsight Compute</h3></div><p>Vas a medir tres <i>kernels</i> y cuBLAS sobre matrices de 1.024 × 1.024 en una GPU T4 gratuita de Google Colab, que pide una cuenta de Google. Los datos son sintéticos y el programa no lee nada tuyo.</p><ol class="steps"><li><span>En <a href="https://colab.research.google.com" target="_blank" rel="noopener">colab.research.google.com</a> crea un cuaderno y elige <b>Entorno de ejecución, Cambiar tipo de entorno, GPU T4</b>. En una celda pega el programa, cuya primera línea lo guarda como <code>matmul.cu</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">%%writefile matmul.cu</span>
+<span class="ln">#include &lt;cstdio&gt;</span>
+<span class="ln">#include &lt;cstdlib&gt;</span>
+<span class="ln">#include &lt;cmath&gt;</span>
+<span class="ln">#include &lt;cuda_runtime.h&gt;</span>
+<span class="ln">#include &lt;cublas_v2.h&gt;</span>
+<span class="ln">#define T 32</span>
+<span class="ln"></span>
+<span class="ln">__global__ void matmul_ingenuo(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    int i = blockIdx.x * blockDim.x + threadIdx.x, j = blockIdx.y * blockDim.y + threadIdx.y;</span>
+<span class="ln">    if (i &gt;= n || j &gt;= n) return;</span>
+<span class="ln">    float acc = 0.0f;</span>
+<span class="ln">    for (int k = 0; k &lt; n; k++) acc += A[i * n + k] * B[k * n + j];</span>
+<span class="ln">    C[i * n + j] = acc;</span>
+<span class="ln">}</span>
+<span class="ln">__global__ void matmul_coalescido(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    int j = blockIdx.x * blockDim.x + threadIdx.x, i = blockIdx.y * blockDim.y + threadIdx.y;</span>
+<span class="ln">    if (i &gt;= n || j &gt;= n) return;</span>
+<span class="ln">    float acc = 0.0f;</span>
+<span class="ln">    for (int k = 0; k &lt; n; k++) acc += A[i * n + k] * B[k * n + j];</span>
+<span class="ln">    C[i * n + j] = acc;</span>
+<span class="ln">}</span>
+<span class="ln">__global__ void matmul_bloques(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    __shared__ float As[T][T], Bs[T][T];</span>
+<span class="ln">    int tx = threadIdx.x, ty = threadIdx.y, fila = blockIdx.y * T + ty, col = blockIdx.x * T + tx;</span>
+<span class="ln">    float acc = 0.0f;</span>
+<span class="ln">    for (int t = 0; t &lt; n; t += T) {</span>
+<span class="ln">        As[ty][tx] = A[fila * n + t + tx];</span>
+<span class="ln">        Bs[ty][tx] = B[(t + ty) * n + col];</span>
+<span class="ln">        __syncthreads();</span>
+<span class="ln">        for (int k = 0; k &lt; T; k++) acc += As[ty][k] * Bs[k][tx];</span>
+<span class="ln">        __syncthreads();</span>
+<span class="ln">    }</span>
+<span class="ln">    C[fila * n + col] = acc;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static float diferencia(const float *dC, const float *ref, int n) {</span>
+<span class="ln">    float *h = (float *)malloc(sizeof(float) * n * n);</span>
+<span class="ln">    cudaMemcpy(h, dC, sizeof(float) * n * n, cudaMemcpyDeviceToHost);</span>
+<span class="ln">    float m = 0.0f;</span>
+<span class="ln">    for (int i = 0; i &lt; n * n; i++) m = fmaxf(m, fabsf(h[i] - ref[i]));</span>
+<span class="ln">    free(h);</span>
+<span class="ln">    return m;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">#define REPS 5</span>
+<span class="ln">#define MEDIR(NOMBRE, ...) do {                                                   \</span>
+<span class="ln">        cudaMemset(dC, 0, bytes); __VA_ARGS__; cudaDeviceSynchronize();           \</span>
+<span class="ln">        cudaEventRecord(e0);                                                      \</span>
+<span class="ln">        for (int r = 0; r &lt; REPS; r++) { __VA_ARGS__; }                           \</span>
+<span class="ln">        cudaEventRecord(e1); cudaEventSynchronize(e1);                            \</span>
+<span class="ln">        float ms; cudaEventElapsedTime(&amp;ms, e0, e1); ms /= REPS;                  \</span>
+<span class="ln">        printf("%-12s %9.3f ms %9.1f GFLOP/s  diferencia con cuBLAS: %g\n",       \</span>
+<span class="ln">               NOMBRE, ms, 2.0 * n * n * n / ms * 1e-6, diferencia(dC, ref, n)); \</span>
+<span class="ln">    } while (0)</span>
+<span class="ln"></span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    int n = argc &gt; 1 ? atoi(argv[1]) : 1024;           // debe ser múltiplo de 32</span>
+<span class="ln">    size_t bytes = (size_t)n * n * sizeof(float);</span>
+<span class="ln">    float *hA = (float *)malloc(bytes), *hB = (float *)malloc(bytes), *ref = (float *)malloc(bytes);</span>
+<span class="ln">    for (int i = 0; i &lt; n * n; i++) { hA[i] = (float)(i % 7) - 3.0f; hB[i] = (float)(i % 5) - 2.0f; }</span>
+<span class="ln">    float *dA, *dB, *dC;</span>
+<span class="ln">    cudaMalloc(&amp;dA, bytes); cudaMalloc(&amp;dB, bytes); cudaMalloc(&amp;dC, bytes);</span>
+<span class="ln">    cudaMemcpy(dA, hA, bytes, cudaMemcpyHostToDevice);</span>
+<span class="ln">    cudaMemcpy(dB, hB, bytes, cudaMemcpyHostToDevice);</span>
+<span class="ln">    cudaEvent_t e0, e1; cudaEventCreate(&amp;e0); cudaEventCreate(&amp;e1);</span>
+<span class="ln">    dim3 bloque(32, 32), malla((n + 31) / 32, (n + 31) / 32);</span>
+<span class="ln"></span>
+<span class="ln">    cublasHandle_t h; cublasCreate(&amp;h);</span>
+<span class="ln">    const float uno = 1.0f, cero = 0.0f;</span>
+<span class="ln">    cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &amp;uno, dB, n, dA, n, &amp;cero, dC, n);  // cuBLAS es por columnas: C = A·B por filas es Bt·At</span>
+<span class="ln">    cudaMemcpy(ref, dC, bytes, cudaMemcpyDeviceToHost);</span>
+<span class="ln"></span>
+<span class="ln">    MEDIR("ingenuo", matmul_ingenuo&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(n, dA, dB, dC));</span>
+<span class="ln">    MEDIR("coalescido", matmul_coalescido&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(n, dA, dB, dC));</span>
+<span class="ln">    MEDIR("bloques", matmul_bloques&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(n, dA, dB, dC));</span>
+<span class="ln">    MEDIR("cuBLAS", cublasSgemm(h, CUBLAS_OP_N, CUBLAS_OP_N, n, n, n, &amp;uno, dB, n, dA, n, &amp;cero, dC, n));</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 79 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>En otra celda compila y corre. <code>-lcublas</code> enlaza la biblioteca:</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>!nvcc -O2 -arch=sm_75 matmul.cu -o matmul -lcublas</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>!./matmul 1024</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="3" style="counter-reset:st 2"><li><span>Para perfilar el <i>kernel</i> de bloques con <b>Nsight Compute</b> (<code>ncu</code>, viene con el kit de CUDA), en otra celda ejecuta lo siguiente. Si Colab responde <code>ERR_NVGPUCTRPERM</code>, no permite leer los contadores de hardware en ese entorno: es una restricción de Colab, no un error tuyo, y para este paso necesitas una GPU NVIDIA propia, o te quedas con los tiempos del paso 2.</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>!ncu --kernel-name matmul_bloques --launch-count 1 --section SpeedOfLight ./matmul 1024</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="4" style="counter-reset:st 3"><li><span>En el mismo cuaderno compara con PyTorch, que ya viene instalado y llama a cuBLAS por debajo:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import time, torch</span>
+<span class="ln">n = 1024</span>
+<span class="ln">a = torch.rand(n, n, device="cuda")</span>
+<span class="ln">b = torch.rand(n, n, device="cuda")</span>
+<span class="ln">a @ b</span>
+<span class="ln">torch.cuda.synchronize()</span>
+<span class="ln">t0 = time.perf_counter()</span>
+<span class="ln">for _ in range(20):</span>
+<span class="ln">    a @ b</span>
+<span class="ln">torch.cuda.synchronize()</span>
+<span class="ln">t = (time.perf_counter() - t0) / 20</span>
+<span class="ln">print(f"{t * 1000:.3f} ms, {2 * n**3 / t / 1e9:.0f} GFLOP/s")</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><b>Qué observar:</b> el orden de las cuatro filas del paso 2 es el de la escalera: ingenuo, coalescido, bloques y cuBLAS, de más lento a más rápido, y la diferencia con cuBLAS de cada fila debe ser 0 (los datos son enteros pequeños, y las sumas exactas). Los saltos serán de la misma forma que los de Boehm, aunque no los mismos valores, porque la GPU y el tamaño son otros. Compara el GFLOP/s de cuBLAS con el pico de 8,1 TFLOP/s de la T4 para ver qué fracción alcanza. En Nsight Compute, la sección <i>Speed Of Light</i> da el porcentaje que el <i>kernel</i> usa del cómputo y de la memoria: si el de memoria es el más alto, está limitado por memoria, y el perfilador lo dice; con bloques de 32, el modelo del capítulo predice que lo está (techo de 2.560 GFLOP/s, por debajo del pico). <code>torch.cuda.synchronize()</code> hace que el reloj espere a la GPU, como el <code>cudaEventSynchronize</code> del programa.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mide cuántos GFLOP/s da la biblioteca en tu propia CPU</h3></div><p>Esta práctica corre en cualquier equipo y no necesita GPU: pone en cifras lo que hay entre la versión de libro y la biblioteca. Necesitas Python 3. Solo multiplica dos matrices aleatorias.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>mkdir $HOME\matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd $HOME\matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.venv\Scripts\Activate.ps1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>mkdir -p ~/matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd ~/matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>source .venv/bin/activate</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Guarda este programa como <code>gflops.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import time</span>
+<span class="ln">import numpy as np</span>
+<span class="ln"></span>
+<span class="ln">n = 1024</span>
+<span class="ln">a = np.random.rand(n, n).astype(np.float32)</span>
+<span class="ln">b = np.random.rand(n, n).astype(np.float32)</span>
+<span class="ln">a @ b  # calentamiento: la primera llamada arranca los hilos de la biblioteca</span>
+<span class="ln"></span>
+<span class="ln">mejor = min(</span>
+<span class="ln">    (lambda t0: (a @ b, time.perf_counter() - t0)[1])(time.perf_counter())</span>
+<span class="ln">    for _ in range(10)</span>
+<span class="ln">)</span>
+<span class="ln">gflops = 2 * n**3 / mejor / 1e9</span>
+<span class="ln">print(f"n={n}: {mejor * 1000:.1f} ms, {gflops:.0f} GFLOP/s")</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Córrelo, y luego cambia <code>n = 1024</code> por 256 y por 2048 y vuelve a correrlo:</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python gflops.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 gflops.py</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> en el equipo de referencia (un Core i7-6700, con 8 hilos y AVX2, <i>Advanced Vector Extensions 2</i>, extensiones vectoriales avanzadas), NumPy dio 183 GFLOP/s (42 % del pico de 435) con n = 1024 en la medición del curso; otras corridas dieron valores muy distintos (de unos 100 a 310) según la carga y el calentamiento; la versión <code>ijk</code> de un hilo del capítulo 3 daba 1,1. Con n = 256 la cifra es menor, porque el trabajo no alcanza para ocupar todos los hilos y la biblioteca no puede reutilizar tanto; con 2048 se aproxima al máximo de tu procesador. Esa es la misma idea de la escalera: una biblioteca ajustada a la jerarquía de memoria de tu equipo llega a una fracción grande del pico, y cualquier versión escrita sin pensar en ella no.</p></div><div class="caso"><b>Un caso real</b><p><b>Un equipo que entrena modelos y descubre que su GPU espera.</b> Un equipo de investigación de la región entrena un modelo de lenguaje pequeño con su propio código en PyTorch, en una GPU de las que se alquilan por horas. El perfilador muestra que la utilización de la GPU es alta, pero el rendimiento es una fracción de lo que dice la hoja de datos. Al mirar los <i>kernels</i>, la mayor parte del tiempo está en multiplicaciones de matrices de tamaños que no son múltiplo de 8: los <i>kernels</i> de núcleos tensoriales no se activan, y cuBLAS usa una versión más lenta. Rellenan las dimensiones hasta un múltiplo de 8 y pasan el entrenamiento a precisión mixta (FP16 con acumulación en FP32), y el tiempo por paso baja de forma notable sin cambiar el modelo. La lección es la del capítulo: el rendimiento de una GPU no está en la hoja de datos sino en cómo encajan los tamaños y los formatos con los bloques de los <i>kernels</i> de la biblioteca.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>La multiplicación de matrices hace <span class="math">2n^3</span> operaciones sobre <span class="math">3n^2</span> datos, una intensidad de <span class="math">n/6</span> FLOP por byte que crece con el tamaño: es un problema de cómputo <b>si</b> los datos se reutilizan, y casi todo el esfuerzo es lograrlo. La escalera de Boehm lo muestra en cifras publicadas: la versión ingenua rinde el 1,3 % de cuBLAS; el <b>acceso coalescido</b> (intercambiar dos índices) lo lleva al 8,5 %; los <b>bloques en memoria compartida</b>, al 12,8 %; los <b>bloques en registros</b>, que reutilizan cada dato 8 veces desde el lugar más cercano, al 68,7 %; y las cargas vectorizadas, el ajuste y el <i>warptiling</i>, al 93,7 %. Los <b>núcleos tensoriales</b> multiplican por 8 el techo de cómputo a cambio de precisión y devuelven la memoria al primer plano. En todos los peldaños el principio es el mismo: subir los datos por la jerarquía de memoria y reutilizarlos lo más cerca posible de la aritmética.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Cuántos FLOP tiene la multiplicación de 1.024 × 1.024 y cuánto tarda a 8,1 TFLOP/s de pico?</summary><p>2 · 1.024³ = 2.147.483.648 FLOP, unos 2,15 GFLOP; al pico de 8,1 TFLOP/s serían 0,265 ms. Con 309 GFLOP/s, el ritmo de la versión ingenua de Boehm en su GPU, tardaría unos 6,9 ms.</p></details><details><summary>En el paso 1, ¿cuántos bytes lee cada multiplicación-suma sin contar cachés y qué intensidad resulta? ¿Qué techo da eso a 320 GB/s?</summary><p>Dos lecturas de 4 B: 8 B por FMA, que hace 2 FLOP: 0,25 FLOP/B. A 320 GB/s el techo es 320 · 0,25 = 80 GFLOP/s.</p></details><details><summary>¿Por qué intercambiar <code>x</code> e <code>y</code> en el paso 2 acelera 6 veces, si el cuerpo del bucle no cambia?</summary><p>Porque cambia qué direcciones piden juntos los hilos de un <i>warp</i>: en el paso 1, la lectura de <span class="math">A</span> toca 32 sectores (uno por hilo); en el paso 2, la de <span class="math">A</span> es una difusión de 1 sector y la de <span class="math">B</span>, 4 sectores seguidos. El modelo da 33 B frente a 5 B por FMA, 6,6 veces; Boehm midió 6,4.</p></details><details><summary>Con bloques de <span class="math">b \times b</span> en memoria compartida, ¿cuánto baja el tráfico global y cuál es la intensidad con <span class="math">b = 32</span>?</summary><p>Baja <span class="math">b</span> veces: cada dato subido se usa <span class="math">b</span> veces. La intensidad es <span class="math">b/4 = 8</span> FLOP/B, con un techo de 2.560 GFLOP/s en la T4, menos que su pico de 8.100.</p></details><details><summary>¿Por qué el bloque de 8 × 8 resultados por hilo necesita menos lecturas de memoria compartida por operación que el de un resultado?</summary><p>Con 1 resultado, cada FMA necesita 2 lecturas. Con 8 × 8, un hilo lee 8 + 8 = 16 números y hace 64 FMA con ellos: 16/64 = 0,25 lecturas por FMA, ocho veces menos.</p></details><details><summary>Con núcleos tensoriales de la T4 (65 TFLOP/s), ¿por qué la memoria vuelve a ser el límite con un bloque de 128 × 128?</summary><p>El quiebre sube a 65.000/320 ≈ 203 FLOP/B, y con FP16 y un bloque de 128 × 128 la intensidad es de 64 FLOP/B: está a la izquierda del quiebre. Hacen falta bloques mayores o más niveles de reutilización.</p></details><details><summary>¿Cuántas veces más rápido que el ingenuo es cuBLAS en las cifras de Boehm? ¿Y el <i>warptiling</i>?</summary><p>cuBLAS: 23.249,6 / 309,0 ≈ 75 veces. <i>Warptiling</i>: 21.779,3 / 309,0 ≈ 70 veces, el 93,7 % de cuBLAS.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué son CUTLASS y los <i>kernels</i> de «bloques jerárquicos» de NVIDIA, y cómo organizan los niveles bloque, <i>warp</i> e instrucción?<small>Pista: busca «CUTLASS GEMM hierarchy threadblock warp tile».</small></li><li>¿Qué son TF32, BF16 y FP8, y en qué se diferencian de FP16 en rango y precisión?<small>Pista: busca «TF32 BF16 FP8 tensor cores precision range».</small></li><li>¿Qué es el algoritmo de Strassen, que multiplica matrices con menos de <span class="math">n^3</span> multiplicaciones, y por qué las bibliotecas de GPU casi no lo usan?</li><li>¿Qué es <i>split-K</i> y cuándo conviene repartir la suma sobre <span class="math">k</span> entre varios bloques?<small>Pista: busca «split-K GEMM small M N large K».</small></li><li>¿Qué es la fusión de <i>kernels</i> (<i>kernel fusion</i>) y por qué una multiplicación seguida de una activación se hace mejor en un solo <i>kernel</i>?</li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://siboehm.com/articles/22/CUDA-MMM" target="_blank" rel="noopener">How to Optimize a CUDA Matmul Kernel for cuBLAS-like Performance <small>el artículo de Simon Boehm cuyas cifras usa este capítulo, con el código de cada <i>kernel</i>, en inglés</small></a><a class="vid" href="https://github.com/NVIDIA/cutlass" target="_blank" rel="noopener">CUTLASS <small>las plantillas de C++ de NVIDIA con las que se escriben <i>kernels</i> de multiplicación de matrices con núcleos tensoriales, en inglés</small></a><a class="vid" href="https://developer.nvidia.com/blog/programming-tensor-cores-cuda-9/" target="_blank" rel="noopener">Programming Tensor Cores in CUDA 9 <small>el blog de NVIDIA sobre la API <code>wmma</code>, en inglés</small></a><a class="vid" href="https://docs.nvidia.com/cuda/cublas/index.html" target="_blank" rel="noopener">cuBLAS <small>la documentación de la biblioteca, incluida <code>cublasSgemm</code>, en inglés</small></a><a class="vid" href="https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html" target="_blank" rel="noopener">Nsight Compute <small>el manual del perfilador de línea de comandos <code>ncu</code>, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/2001.08361" target="_blank" rel="noopener">Scaling Laws for Neural Language Models <small>Kaplan y otros (2020), donde aparece el costo de unas 2N FLOP por token en el paso hacia adelante, en inglés</small></a><a class="vid" href="https://www.nvidia.com/en-us/data-center/tesla-t4/" target="_blank" rel="noopener">NVIDIA T4 <small>la ficha pública de la GPU de referencia, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="10-lab-2"]');
+  const $=id=>raiz.querySelector('#c10b-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const BW=320,PICO=8100,SM_HILOS=1024,SM_BLOQUES=16,SM_SMEM=65536;
+  /* Una multiplicación de 128 x 128 por bloques que cuenta las lecturas de memoria global: se hace de verdad aquí */
+  function contar(b){
+    const n=128,A=new Float32Array(n*n),B=new Float32Array(n*n),C=new Float32Array(n*n),R=new Float32Array(n*n);
+    for(let i=0;i<n*n;i++){A[i]=(i%7)-3;B[i]=(i%5)-2;}
+    for(let i=0;i<n;i++)for(let k=0;k<n;k++){const a=A[i*n+k];for(let j=0;j<n;j++)R[i*n+j]+=a*B[k*n+j];}
+    let lecturas=0;const As=new Float32Array(b*b),Bs=new Float32Array(b*b);
+    for(let bi=0;bi<n;bi+=b)for(let bj=0;bj<n;bj+=b){
+      const acc=new Float32Array(b*b);
+      for(let t=0;t<n;t+=b){
+        for(let y=0;y<b;y++)for(let x=0;x<b;x++){As[y*b+x]=A[(bi+y)*n+t+x];Bs[y*b+x]=B[(t+y)*n+bj+x];lecturas+=2;}
+        for(let y=0;y<b;y++)for(let x=0;x<b;x++){let s=0;for(let k=0;k<b;k++)s+=As[y*b+k]*Bs[k*b+x];acc[y*b+x]+=s;}
+      }
+      for(let y=0;y<b;y++)for(let x=0;x<b;x++)C[(bi+y)*n+bj+x]=acc[y*b+x];}
+    let e=0;for(let i=0;i<n*n;i++)e=Math.max(e,Math.abs(C[i]-R[i]));
+    return {lecturas,sin:2*n*n*n,e};
+  }
+  function dibujar(){
+    const b=+$('b').value,n=+$('n').value,nb=n/b;
+    const vis=Math.min(nb,8);$('t').max=Math.max(0,vis-1);if(+$('t').value>vis-1)$('t').value=vis-1;
+    const t=+$('t').value;$('t-o').textContent=(t+1)+' de '+nb;
+    /* dibujo: tres matrices de vis x vis casillas */
+    const ci=Math.min(1,vis-1),cj=Math.min(2,vis-1),cs=Math.min(22,Math.floor(170/vis)),W=640;
+    let s='';const M=[['A',20,'filas'],['B',230,''],['C',440,'']];
+    M.forEach(([nm,x0])=>{
+      s+='<text x="'+x0+'" y="18" style="font-size:13px" font-weight="700">'+nm+' ('+nf(n,0)+' × '+nf(n,0)+')</text>';
+      for(let i=0;i<vis;i++)for(let j=0;j<vis;j++){
+        let f='var(--paper)',st='var(--line)',sw=1;
+        if(nm==='A'&&i===ci){f='var(--c-tra-s)';if(j===t){f='var(--c-tra)';}}
+        if(nm==='B'&&j===cj){f='var(--c-tra-s)';if(i===t){f='var(--c-tra)';}}
+        if(nm==='C'&&i===ci&&j===cj){f='var(--c-enl)';}
+        s+='<rect x="'+(x0+j*cs)+'" y="'+(28+i*cs)+'" width="'+cs+'" height="'+cs+'" style="fill:'+f+';stroke:'+st+';stroke-width:'+sw+'"/>';}
+      if(nb>vis)s+='<text x="'+(x0+vis*cs+4)+'" y="'+(28+vis*cs/2)+'" class="m" style="font-size:11px">…</text>';
+    });
+    const h=28+vis*cs+18;
+    s+='<text x="20" y="'+h+'" class="m" style="font-size:11px">cada casilla es un bloque de '+b+' × '+b+' (la matriz tiene '+nb+' × '+nb+' bloques'+(nb>vis?'; se dibujan '+vis+' × '+vis:'')+')</text>';
+    s+='<text x="20" y="'+(h+16)+'" style="font-size:11px">C[bloque] = suma sobre las '+nb+' vueltas de A[bloque, t] · B[t, bloque].</text>';
+    s+='<text x="20" y="'+(h+32)+'" style="font-size:11px">Vuelta '+(t+1)+': cada hilo carga 1 número de A y 1 de B, y hace '+b+' multiplicaciones-sumas.</text>';
+    $('svg').setAttribute('viewBox','0 0 '+W+' '+(h+40));$('svg').innerHTML=s;
+    /* cifras del bloque */
+    const hilos=b*b,smem=2*hilos*4,valido=hilos<=1024,
+          porHilos=Math.floor(SM_HILOS/hilos),porSmem=Math.floor(SM_SMEM/smem),bloquesSM=valido?Math.min(porHilos,SM_BLOQUES,porSmem):0,
+          resid=bloquesSM*hilos,ocup=resid/SM_HILOS,warps=Math.ceil(hilos/32),carriles=hilos/(warps*32);
+    const bpf=8/b,inten=2/bpf,techo=Math.min(PICO,BW*inten);
+    const trafico=Math.pow(n,3)*2*4/b,sin=Math.pow(n,3)*2*4;
+    const c=contar(b);
+    const ms=x=>nf(x/(BW*1e9)*1e3,2)+' ms';
+    $('tab').innerHTML=
+      '<tr><th>Hilos por bloque</th><td'+(valido?'':' class="c10b-mal"')+'>'+nf(hilos,0)+(valido?'':' (pasa de 1.024: ese bloque no se puede lanzar)')+'</td></tr>'+
+      '<tr><th>Memoria compartida por bloque (2 · b² · 4 B)</th><td'+(smem>16384?' class="c10b-mal"':'')+'>'+nf(smem/1024,smem<1024?2:0)+' KiB'+(smem>16384?' (pasa de los 16 KiB que WebGPU da por omisión)':'')+'</td></tr>'+
+      '<tr><th>Bloques residentes por SM (T4)</th><td>'+(valido?bloquesSM+' (límites: hilos '+porHilos+', bloques '+SM_BLOQUES+', memoria compartida '+porSmem+')':'—')+'</td></tr>'+
+      '<tr><th>Ocupación del SM (sin contar registros)</th><td>'+(valido?nf(100*ocup,0)+' % ('+resid+' de 1.024 hilos)':'—')+'</td></tr>'+
+      '<tr><th>Carriles útiles por <em>warp</em></th><td>'+nf(100*carriles,0)+' % ('+hilos+' hilos en '+warps+' warp'+(warps>1?'s':'')+')</td></tr>'+
+      '<tr><th>Lecturas globales por resultado</th><td>'+nf(2*n,0)+' sin bloques; '+nf(2*n/b,0)+' con bloques (÷ '+b+')</td></tr>'+
+      '<tr><th>Tráfico de memoria global (n = '+nf(n,0)+')</th><td>'+nf(sin/1e6,0)+' MB sin bloques; '+nf(trafico/1e6,0)+' MB con bloques ('+ms(trafico)+' a 320 GB/s)</td></tr>'+
+      '<tr><th>Intensidad aritmética (b / 4)</th><td>'+nf(inten,1)+' FLOP/B</td></tr>'+
+      '<tr><th>Techo de la T4 con esa intensidad</th><td>'+nf(techo,0)+' GFLOP/s ('+(techo<PICO?'limitado por memoria':'limitado por cómputo')+')</td></tr>'+
+      '<tr><th>Contado en tu navegador (n = 128)</th><td>'+nf(c.lecturas,0)+' lecturas globales con bloques de '+b+', frente a '+nf(c.sin,0)+' sin ellos; error del resultado: '+nf(c.e,0)+'</td></tr>';
+    let msg;
+    if(!valido)msg='<b>Un bloque de '+b+' × '+b+' = '+nf(hilos,0)+' hilos no se puede lanzar:</b> el máximo es 1.024 por bloque. Para tener bloques de datos más grandes, cada hilo debe calcular varios resultados, que es el paso siguiente de la escalera.';
+    else{msg='<b>Bloques de '+b+' × '+b+'.</b> Cada número que sube a la memoria compartida se usa '+b+' veces, así que el tráfico de memoria global baja '+b+' veces ('+nf(sin/1e6,0)+' MB a '+nf(trafico/1e6,0)+' MB con n = '+nf(n,0)+') y la intensidad sube a '+nf(inten,1)+' FLOP/B. ';
+      msg+='Con esa intensidad el techo de la T4 es de '+nf(techo,0)+' GFLOP/s, menos que su pico de 8.100: sigue limitado por la memoria, y por eso el paso siguiente reutiliza todavía más. ';
+      msg+=(ocup<1?'La ocupación baja al '+nf(100*ocup,0)+' %: pocos hilos esconden mal la latencia. ':'')+(carriles<1?'Además, cada <em>warp</em> aprovecha solo el '+nf(100*carriles,0)+' % de sus carriles. ':'')+
+        (smem>16384?'En WebGPU este bloque de memoria compartida no cabe en el límite por omisión de 16 KiB. ':'');}
+    $('out').innerHTML='<span>'+msg+'Las cifras de la T4 son del modelo, no mediciones.</span>';
+  }
+  ['b','n','t'].forEach(k=>$(k).addEventListener('input',dibujar));
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="10-lab-1"]');
+  const $=id=>raiz.querySelector('#c10a-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  /* Cifras publicadas por Simon Boehm (siboehm.com/articles/22/CUDA-MMM): FP32, matrices de 4092, GFLOP/s y % de cuBLAS */
+  const N4092=4092,FLOP=2*Math.pow(N4092,3);
+  const P=[
+    {k:'1',nom:'Ingenuo (un hilo por elemento)',g:309.0,pc:1.3,bf:33},
+    {k:'2',nom:'Acceso coalescido',g:1986.5,pc:8.5,bf:5},
+    {k:'3',nom:'Memoria compartida (bloques de 32)',g:2980.3,pc:12.8,bf:0.25},
+    {k:'4',nom:'Bloques en registros, 1D (8 resultados por hilo)',g:8474.7,pc:36.5,bf:0.125},
+    {k:'5',nom:'Bloques en registros, 2D (8 × 8 por hilo)',g:15971.7,pc:68.7,bf:0.0625},
+    {k:'6',nom:'Cargas vectorizadas',g:18237.3,pc:78.4,bf:0.0625},
+    {k:'9',nom:'Autotuning de los tamaños',g:19721.0,pc:84.8,bf:null},
+    {k:'10',nom:'Warptiling',g:21779.3,pc:93.7,bf:null},
+    {k:'cuBLAS',nom:'cuBLAS (la biblioteca de NVIDIA)',g:23249.6,pc:100,bf:null}
+  ];
+  /* Modelo de la T4: 320 GB/s y 8.100 GFLOP/s en FP32; 65.000 GFLOP/s con núcleos tensoriales en FP16 */
+  const BW=320,PICO=8100,PICO_T=65000;
+  const techo=(i,pico)=>Math.min(pico,BW*i);
+  const modelo=P.map(p=>p.bf==null?null:{i:2/p.bf,t:techo(2/p.bf,PICO)});
+  const tensor={bf:0.03125,i:64,t:techo(64,PICO_T)};
+  function barras(k){
+    const W=400,H=300,x0=96,x1=290,max=24000;let s='<text x="8" y="16" style="font-size:12px" font-weight="700">GFLOP/s medidos (Boehm, FP32, n = 4092)</text>';
+    P.forEach((p,j)=>{const y=28+j*28,on=j<k,w=(x1-x0)*p.g/max;
+      s+='<text x="8" y="'+(y+14)+'" style="font-size:11px" class="'+(on?'':'m')+'">'+(j<8?'Kernel '+p.k:'cuBLAS')+'</text>'+
+        '<rect x="'+x0+'" y="'+y+'" width="'+Math.max(w,2)+'" height="20" rx="3" style="fill:'+(on?'var(--c-tra)':'var(--line)')+'"/>'+
+        (on?'<text x="'+(x0+w+4)+'" y="'+(y+14)+'" style="font-size:10.5px">'+nf(p.g,1)+' ('+nf(p.pc,1)+' %)</text>':'');});
+    s+='<text x="8" y="290" class="m" style="font-size:10px">porcentaje entre paréntesis: relativo a cuBLAS</text>';
+    $('barras').innerHTML=s;
+  }
+  function roof(k){
+    const W=400,H=300,l=44,r=378,t=22,b=262,xmin=-2,xmax=3,ymin=1,ymax=5;/* log10 */
+    const X=v=>l+(Math.log10(v)-xmin)/(xmax-xmin)*(r-l),Y=v=>b-(Math.log10(v)-ymin)/(ymax-ymin)*(b-t);
+    let s='<text x="8" y="14" style="font-size:12px" font-weight="700">Techo del modelo en la T4 (FLOP/B contra GFLOP/s)</text>';
+    for(let e=xmin;e<=xmax;e++){s+='<line x1="'+X(Math.pow(10,e))+'" y1="'+t+'" x2="'+X(Math.pow(10,e))+'" y2="'+b+'" style="stroke:var(--grid)"/><text x="'+X(Math.pow(10,e))+'" y="'+(b+13)+'" text-anchor="middle" class="m" style="font-size:9.5px">'+(e<0?nf(Math.pow(10,e),2):nf(Math.pow(10,e),0))+'</text>';}
+    for(let e=ymin;e<=ymax;e++){s+='<line x1="'+l+'" y1="'+Y(Math.pow(10,e))+'" x2="'+r+'" y2="'+Y(Math.pow(10,e))+'" style="stroke:var(--grid)"/><text x="'+(l-4)+'" y="'+(Y(Math.pow(10,e))+3)+'" text-anchor="end" class="m" style="font-size:9.5px">'+nf(Math.pow(10,e),0)+'</text>';}
+    /* techos: FP32 y tensorial */
+    const pts=(pico)=>{const q=pico/BW;return 'M'+X(0.01)+' '+Y(BW*0.01)+' L'+X(q)+' '+Y(pico)+' L'+X(1000)+' '+Y(pico);};
+    s+='<path d="'+pts(PICO_T)+'" fill="none" style="stroke:var(--c-fis);stroke-width:1.5;stroke-dasharray:5 3"/>';
+    s+='<path d="'+pts(PICO)+'" fill="none" style="stroke:var(--ink);stroke-width:2"/>';
+    s+='<text x="'+(r-4)+'" y="'+(Y(PICO)+12)+'" text-anchor="end" style="font-size:9.5px">FP32 8.100</text><text x="'+(r-4)+'" y="'+(Y(PICO_T)-4)+'" text-anchor="end" class="m" style="font-size:9.5px">tensoriales FP16 65.000</text>';
+    s+='<text x="'+((l+r)/2)+'" y="'+(b+28)+'" text-anchor="middle" class="m" style="font-size:10px">intensidad aritmética (FLOP por byte de memoria global)</text>';
+    const pt=(i,tc,txt,on,col)=>'<circle cx="'+X(i)+'" cy="'+Y(tc)+'" r="'+(on?6:4)+'" style="fill:'+(on?col:'var(--line)')+';stroke:var(--ink);stroke-width:'+(on?1:0.5)+'"/>'+(on?'<text x="'+X(i)+'" y="'+(Y(tc)-9)+'" text-anchor="middle" style="font-size:10px" font-weight="700">'+txt+'</text>':'');
+    modelo.forEach((m,j)=>{if(m&&j<6)s+=pt(m.i,m.t,P[j].k,j<k,'var(--c-apl)');});
+    s+=pt(tensor.i,tensor.t,'T',k>=9,'var(--c-fis)');
+    $('roof').innerHTML=s;
+  }
+  function tabla(k){
+    let h='<tr><th>Kernel de Boehm</th><th>GFLOP/s</th><th>% cuBLAS</th><th>ms con n = 4092</th><th>B por FMA (modelo)</th><th>FLOP/B</th><th>techo T4 GFLOP/s</th></tr>';
+    P.forEach((p,j)=>{const m=modelo[j],on=j<k;
+      h+='<tr class="'+(j===k-1?'on':on?'':'off')+'"><th>'+(j<8?p.k+'. ':'')+p.nom+'</th><td>'+nf(p.g,1)+'</td><td>'+nf(p.pc,1)+'</td><td>'+nf(FLOP/p.g/1e6,1)+'</td>'+
+        (m?'<td>'+nf(p.bf,p.bf<0.1?4:p.bf<1?3:0)+'</td><td>'+nf(m.i,m.i<1?2:1)+'</td><td>'+nf(m.t,0)+'</td>':'<td>—</td><td>—</td><td>—</td>')+'</tr>';});
+    h+='<tr class="'+(k>=9?'on':'off')+'"><th>+ núcleos tensoriales FP16 (solo modelo)</th><td>—</td><td>—</td><td>—</td><td>'+nf(tensor.bf,4)+'</td><td>'+nf(tensor.i,0)+'</td><td>'+nf(tensor.t,0)+'</td></tr>';
+    $('t').innerHTML=h;
+  }
+  function lectura(k){
+    const j=k-1,p=P[j],m=modelo[j],ant=j>0?P[j-1]:null;
+    let s='<b>'+(j<8?'Kernel '+p.k+': ':'')+p.nom+'.</b> Boehm midió '+nf(p.g,1)+' GFLOP/s, el '+nf(p.pc,1)+' % de cuBLAS: una multiplicación de 4092 × 4092 en '+nf(FLOP/p.g/1e6,1)+' ms.';
+    if(ant)s+=' Es '+nf(p.g/ant.g,2)+' veces el kernel anterior y '+nf(p.g/P[0].g,1)+' veces el ingenuo.';
+    if(m){const lim=m.t<PICO?'sigue limitado por la memoria: el techo del modelo ('+nf(m.t,0)+' GFLOP/s) queda por debajo del pico de 8.100':'ya no lo limita la memoria: el techo es el de cómputo, 8.100 GFLOP/s';
+      s+=' El modelo da '+nf(p.bf,p.bf<0.1?4:p.bf<1?3:0)+' B de memoria global por FMA, una intensidad de '+nf(m.i,m.i<1?2:1)+' FLOP/B, y '+lim+'.';}
+    else s+=' Boehm no detalla el tráfico de este kernel, así que el modelo no lo ubica en el <em>roofline</em>.';
+    if(k>=9)s+=' El punto T es solo del modelo: con núcleos tensoriales el techo de cómputo sube a 65.000 GFLOP/s en FP16, pero con 0,03 B por FMA la memoria vuelve a ser el límite (20.480 GFLOP/s).';
+    s+=' Las cifras medidas son de ese autor y de su GPU, no de la T4; los techos del modelo son de la T4. No se comparan entre sí.';
+    $('out').innerHTML='<span>'+s+'</span>';
+  }
+  function pintar(){const k=+$('k').value;$('k-o').textContent=k+' de 9';barras(k);roof(k);tabla(k);lectura(k);}
+  $('k').addEventListener('input',pintar);
+
+  /* ---------- Medir aquí: WebGPU, con respaldo en JavaScript ---------- */
+  let gpu=null,adaptador='';
+  const WGSL=
+'struct Dim { n: u32 }\n@group(0) @binding(0) var<storage, read> A: array<f32>;\n@group(0) @binding(1) var<storage, read> B: array<f32>;\n@group(0) @binding(2) var<storage, read_write> C: array<f32>;\n@group(0) @binding(3) var<uniform> d: Dim;\n'+
+'@compute @workgroup_size(16, 16)\nfn matmul_ingenuo(@builtin(global_invocation_id) id: vec3<u32>) {\n  let n = d.n; let i = id.x; let j = id.y;\n  if (i >= n || j >= n) { return; }\n  var acc = 0.0;\n  for (var k = 0u; k < n; k++) { acc += A[i * n + k] * B[k * n + j]; }\n  C[i * n + j] = acc;\n}\n'+
+'@compute @workgroup_size(16, 16)\nfn matmul_coalescido(@builtin(global_invocation_id) id: vec3<u32>) {\n  let n = d.n; let j = id.x; let i = id.y;\n  if (i >= n || j >= n) { return; }\n  var acc = 0.0;\n  for (var k = 0u; k < n; k++) { acc += A[i * n + k] * B[k * n + j]; }\n  C[i * n + j] = acc;\n}\n'+
+'var<workgroup> As: array<f32, 256>;\nvar<workgroup> Bs: array<f32, 256>;\n'+
+'@compute @workgroup_size(16, 16)\nfn matmul_bloques(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {\n  let n = d.n; let col = id.x; let fila = id.y;\n  var acc = 0.0;\n  for (var t = 0u; t < n; t += 16u) {\n    As[lid.y * 16u + lid.x] = A[fila * n + t + lid.x];\n    Bs[lid.y * 16u + lid.x] = B[(t + lid.y) * n + col];\n    workgroupBarrier();\n    for (var k = 0u; k < 16u; k++) { acc += As[lid.y * 16u + k] * Bs[k * 16u + lid.x]; }\n    workgroupBarrier();\n  }\n  C[fila * n + col] = acc;\n}\n';
+  function datos(n){const A=new Float32Array(n*n),B=new Float32Array(n*n);for(let i=0;i<n*n;i++){A[i]=(i%7)-3;B[i]=(i%5)-2;}return {A,B};}
+  function muestraOk(C,A,B,n){let ok=true;for(let q=0;q<64;q++){const i=(q*131+5)%n,j=(q*71+3)%n;let s=0;for(let k=0;k<n;k++)s+=A[i*n+k]*B[k*n+j];if(Math.abs(C[i*n+j]-s)>1e-2*Math.max(1,Math.abs(s)))ok=false;}return ok;}
+  function cpuIjk(n,A,B,C){for(let i=0;i<n;i++)for(let j=0;j<n;j++){let s=0;for(let k=0;k<n;k++)s+=A[i*n+k]*B[k*n+j];C[i*n+j]=s;}}
+  function cpuIkj(n,A,B,C){C.fill(0);for(let i=0;i<n;i++)for(let k=0;k<n;k++){const a=A[i*n+k];for(let j=0;j<n;j++)C[i*n+j]+=a*B[k*n+j];}}
+  function cpuBloques(n,A,B,C,b){C.fill(0);for(let ii=0;ii<n;ii+=b)for(let kk=0;kk<n;kk+=b)for(let jj=0;jj<n;jj+=b){const im=Math.min(ii+b,n),km=Math.min(kk+b,n),jm=Math.min(jj+b,n);
+    for(let i=ii;i<im;i++)for(let k=kk;k<km;k++){const a=A[i*n+k];for(let j=jj;j<jm;j++)C[i*n+j]+=a*B[k*n+j];}}}
+  const pausa=()=>new Promise(r=>setTimeout(r,20));
+  let ocupado=false;
+  function filas(f,n){const fl=2*Math.pow(n,3);return '<tr><th>Versión</th><th>tiempo</th><th>GFLOP/s</th><th>frente a la primera</th><th>resultado</th></tr>'+f.map(x=>'<tr><th>'+x.nom+'</th><td>'+nf(x.ms,x.ms<10?2:1)+' ms</td><td>'+nf(fl/x.ms/1e6,x.ms<0.01?0:1)+'</td><td>× '+nf(f[0].ms/x.ms,1)+'</td><td>'+(x.ok?'correcto':'distinto')+'</td></tr>').join('');}
+  async function medir(){
+    if(ocupado)return;ocupado=true;$('med').disabled=true;
+    try{
+      const n=+$('n').value,{A,B}=datos(n),res=[];
+      $('outm').innerHTML='<span>Midiendo…</span>';await pausa();
+      if(gpu){
+        const dev=gpu,U=GPUBufferUsage,M=GPUMapMode,bytes=n*n*4;
+        const bA=dev.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_DST}),bB=dev.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_DST}),bC=dev.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_SRC}),
+              bL=dev.createBuffer({size:bytes,usage:U.MAP_READ|U.COPY_DST}),bD=dev.createBuffer({size:16,usage:U.UNIFORM|U.COPY_DST});
+        dev.queue.writeBuffer(bA,0,A);dev.queue.writeBuffer(bB,0,B);dev.queue.writeBuffer(bD,0,new Uint32Array([n,0,0,0]));
+        dev.pushErrorScope('validation');
+        const mod=dev.createShaderModule({code:WGSL});
+        const vers=[['matmul_ingenuo','Paso 1: ingenuo (x = fila)'],['matmul_coalescido','Paso 2: coalescido (x = columna)'],['matmul_bloques','Paso 3: bloques de 16 × 16 en memoria compartida']];
+        for(const [ent,nom] of vers){
+          const pipe=await dev.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:ent}});
+          const bg=dev.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[bA,bB,bC,bD].map((b,i)=>({binding:i,resource:{buffer:b}}))});
+          const lanzar=c=>{const e=dev.createCommandEncoder();for(let i=0;i<c;i++){const p=e.beginComputePass();p.setPipeline(pipe);p.setBindGroup(0,bg);p.dispatchWorkgroups(n/16,n/16);p.end();}dev.queue.submit([e.finish()]);return dev.queue.onSubmittedWorkDone();};
+          await lanzar(1);const reps=n>=1024?3:5;const t0=performance.now();await lanzar(reps);const ms=(performance.now()-t0)/reps;
+          const e=dev.createCommandEncoder();e.copyBufferToBuffer(bC,0,bL,0,bytes);dev.queue.submit([e.finish()]);await bL.mapAsync(M.READ);const C=new Float32Array(bL.getMappedRange().slice(0));bL.unmap();
+          res.push({nom,ms:Math.max(ms,0.01),ok:muestraOk(C,A,B,n)});
+        }
+        const ev=await dev.popErrorScope();
+        [bA,bB,bC,bL,bD].forEach(b=>b.destroy());
+        if(ev){$('outm').innerHTML='<span>La GPU rechazó un lanzamiento: '+String(ev.message).slice(0,160)+'</span>';return;}
+        $('tm').innerHTML=filas(res,n);
+        $('outm').innerHTML='<span><b>WebGPU en '+adaptador+'.</b> Los mismos tres primeros peldaños de la escalera, medidos aquí con matrices de '+nf(n,0)+' (media de varios lanzamientos, tras uno de calentamiento). Lo que se compara es la tendencia: los GFLOP/s absolutos dependen de tu GPU y de que el navegador no la comparta con otras tareas, y no se parecen a los de Boehm (otra GPU, otro tamaño y otro lenguaje). En una GPU integrada, como la de muchos portátiles, el paso 2 puede no mejorar al 1, porque sus cachés y su ancho de banda se comportan distinto; el de bloques suele ganar en todas.</span>';
+      }else{
+        const C=new Float32Array(n*n),vers=[['Paso 1: <code>ijk</code> en JavaScript (B por columnas)',()=>cpuIjk(n,A,B,C)],['Paso 2: <code>ikj</code> (B y C por filas)',()=>cpuIkj(n,A,B,C)],['Paso 3: bloques de 64 × 64 (<em>tiling</em>)',()=>cpuBloques(n,A,B,C,64)]];
+        for(const [nom,f] of vers){await pausa();const t0=performance.now();f();const ms=performance.now()-t0;res.push({nom,ms:Math.max(ms,0.01),ok:muestraOk(C,A,B,n)});}
+        $('tm').innerHTML=filas(res,n);
+        $('outm').innerHTML='<span><b>Sin WebGPU: corre la CPU en JavaScript.</b> Las tres versiones del capítulo 3 (<code>ijk</code>, <code>ikj</code> y por bloques) con matrices de '+nf(n,0)+', en lugar de los tres primeros peldaños de la GPU; los mismos tres peldaños, pero en el procesador. La idea es igual: el orden de los accesos y la reutilización cambian el tiempo con el mismo número de operaciones. Depende de tu equipo y de tu navegador.</span>';
+      }
+    }catch(e){
+      $('outm').innerHTML='<span>No se pudo completar la medición ('+String(e&&e.message||e).slice(0,120)+'). El resto del laboratorio sigue disponible.</span>';
+    }finally{ocupado=false;$('med').disabled=false;}
+  }
+  $('med').addEventListener('click',medir);
+  (async()=>{
+    let motivo='';
+    try{
+      if(!navigator.gpu)motivo='el navegador no ofrece <code>navigator.gpu</code>';
+      else{const ad=await navigator.gpu.requestAdapter();
+        if(!ad)motivo='<code>requestAdapter()</code> no devolvió ninguna GPU';
+        else{gpu=await ad.requestDevice();let info={};try{info=ad.info||(ad.requestAdapterInfo?await ad.requestAdapterInfo():{})||{};}catch(e){}
+          adaptador=[info.vendor,info.architecture,info.device,info.description].filter(Boolean).join(' · ')||'adaptador sin nombre';
+          gpu.lost.then(()=>{gpu=null;}).catch(()=>{});}}
+    }catch(e){gpu=null;motivo='WebGPU falló al iniciarse';}
+    const m=$('modo');
+    if(gpu){m.className='c10a-modo gpu';m.textContent='WebGPU disponible: '+adaptador+'. «Medir» corre tres kernels WGSL en tu GPU.';}
+    else{m.className='c10a-modo cpu';m.innerHTML='Sin WebGPU ('+motivo+'). «Medir» corre tres versiones en JavaScript sobre la CPU. El tamaño de 1.024 puede tardar varios segundos.';}
+  })().catch(()=>{});
+  pintar();
+})();
+</script>
+</body>
+</html>

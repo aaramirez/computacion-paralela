@@ -4,7 +4,7 @@ Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de
 
 **Ver en línea:** https://aaramirez.github.io/computacion-paralela/
 
-Este repositorio solo tiene el sitio generado. El curso está en preparación: la tabla de contenido ya está publicada para revisión.
+Este repositorio solo tiene el sitio generado. Curso completo: 12 capítulos con laboratorios interactivos, diagramas y prácticas.
 
 | # | Capítulo |
 |---|---|

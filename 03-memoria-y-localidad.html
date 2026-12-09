@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Memoria y localidad · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="memoria-y-localidad">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 03 DE 12</span><h1>La jerarquía de memoria y el modelo *roofline*</h1><p class="lede">Una multiplicación de matrices de 1024 × 1024 tarda 1,9 segundos escrita como en el libro y 0,098 segundos con los mismos tres bucles en otro orden: 20 veces menos, con un solo hilo y sin cambiar ni una operación. Este capítulo explica por qué. Casi todo programa espera a la memoria, y el modelo *roofline* convierte esa espera en un dibujo: cuántas operaciones hace el programa por cada byte que mueve, y qué techo lo limita. Antes de repartir el trabajo entre núcleos hay que mover menos memoria.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Latencia y ancho de banda de cada nivel: registros, cachés, RAM (cómo funciona la caché está en Arquitectura del computador)</h2><div class="prose"><p>El capítulo anterior terminó con el límite de Amdahl: lo que no se paraleliza decide el techo. Hay otro techo, más antiguo y casi siempre más bajo, que no depende de cuántos núcleos haya: la <b>memoria</b> principal, la RAM (<i>random-access memory</i>, memoria de acceso aleatorio). El filtro del curso, en un hilo, hace 1,05 GFLOP/s (miles de millones de operaciones de punto flotante por segundo, <i>floating-point operations per second</i>) en un procesador capaz de 435. No le faltan núcleos; le falta tener los datos cerca cuando los necesita.</p><p>Aquí se usa la jerarquía de memoria como una herramienta de programador. Cómo está construida (líneas, vías, políticas de reemplazo, las tres C de los fallos) ya está contado en <a href="https://aaramirez.github.io/arquitectura-del-computador/11-jerarquia-de-memoria.html" target="_blank" rel="noopener">Jerarquía de memoria</a> y en <a href="https://aaramirez.github.io/arquitectura-del-computador/12-la-cache.html" target="_blank" rel="noopener">La caché por dentro</a>, y no se repite. De allí hacen falta tres ideas: la caché guarda <b>líneas</b> de 64 bytes, no datos sueltos; cada nivel es más grande y más lento que el anterior; y lo que no está en un nivel se busca en el siguiente.</p></div><div class="analogia"><b>Imagínalo así</b><p>Un cocinero trabaja en una cocina con cuatro lugares donde puede tener los ingredientes. En la <b>mano</b> cabe un solo ingrediente y no cuesta nada usarlo. En la <b>tabla de cortar</b> caben unos pocos y llegar a ellos toma un segundo. En el <b>refrigerador</b> de la cocina caben muchos y hay que dar unos pasos. En el <b>almacén</b>, a dos cuadras, cabe todo, pero cada viaje toma minutos, y para no hacer un viaje por cada zanahoria se trae una caja entera. Un cocinero rápido no es el que corta más rápido: es el que casi nunca va al almacén.</p></div><div class="prose"><p>En el equipo de referencia (el Core i7-6700 del curso) la escalera tiene estas medidas. Las latencias vienen de las mediciones publicadas para ese procesador, a 4 GHz; los anchos de banda, del programa <code>03-niveles.c</code> del curso, que lee un arreglo de cada tamaño con un bucle escalar (sin vectores) y un solo hilo, así que no son el máximo de cada nivel:</p><div class="tbl"><table><thead><tr><th>Nivel</th><th>Tamaño</th><th>Latencia de un acceso</th><th>Lectura escalar secuencial, un hilo</th></tr></thead><tbody><tr><td>Registros</td><td>16 vectores de 32 B</td><td>1 ciclo (≈ 0,25 ns)</td><td>(el cálculo mismo)</td></tr><tr><td>Caché L1 de datos</td><td>32 KiB por núcleo</td><td>1 ns</td><td>≈ 31 GB/s</td></tr><tr><td>Caché L2</td><td>256 KiB por núcleo</td><td>3 ns</td><td>≈ 29 GB/s</td></tr><tr><td>Caché L3</td><td>8 MiB compartida</td><td>10,5 ns</td><td>≈ 19 GB/s</td></tr><tr><td>Memoria RAM (DDR4-2133, dos canales)</td><td>16 GiB</td><td>61,5 ns</td><td>≈ 17 GB/s (pico del chip: 34,1 GB/s)</td></tr></tbody></table></div></div><figure class="fig fig-comparacion" id="03-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 380" style="min-width:760px" role="img" aria-label="Cinco niveles de la jerarquía de memoria del equipo de referencia con su latencia en escala logarítmica: registro, 1 ciclo (unos 0,25 nanosegundos); caché L1 de 32 KiB, 1 ns; L2 de 256 KiB, 3 ns; L3 de 8 MiB, 10,5 ns; memoria RAM, 61,5 ns. A la derecha, el ancho de banda de lectura secuencial medido con un hilo: unos 31 GB/s en la L1, 29 en la L2, 19 en la L3 y 17 en la RAM, frente a 34,1 GB/s de pico de la memoria con sus dos canales." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s031-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s031-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s031-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s031-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s031-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s031-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">CADA NIVEL ES MÁS GRANDE, MÁS LENTO Y CON MENOS ANCHO DE BANDA POR HILO</text>
+<text x="20" y="52" class="t t-xs t-m" text-anchor="start">nivel</text>
+<text x="150" y="52" class="t t-xs t-m" text-anchor="start">tamaño</text>
+<text x="250" y="52" class="t t-xs t-m" text-anchor="start">latencia de un acceso (escala logarítmica)</text>
+<text x="840" y="52" class="t t-xs t-m" text-anchor="end">lectura secuencial, 1 hilo</text>
+<text x="20" y="94" class="t t-b" text-anchor="start">Registros</text>
+<text x="150" y="94" class="t t-s t-m" text-anchor="start">16 × 32 B</text>
+<rect x="250" y="76" width="40" height="26" rx="6" class="c-tra"/>
+<text x="298" y="94" class="t t-s t-b" text-anchor="start">1 ciclo</text>
+<text x="20" y="148" class="t t-b" text-anchor="start">Caché L1</text>
+<text x="150" y="148" class="t t-s t-m" text-anchor="start">32 KiB</text>
+<rect x="250" y="130" width="106.227" height="26" rx="6" class="c-enl"/>
+<text x="364.227" y="148" class="t t-s t-b" text-anchor="start">1 ns</text>
+<text x="840" y="148" class="t t-b" text-anchor="end">≈ 31 GB/s</text>
+<text x="20" y="202" class="t t-b" text-anchor="start">Caché L2</text>
+<text x="150" y="202" class="t t-s t-m" text-anchor="start">256 KiB</text>
+<rect x="250" y="184" width="158.71" height="26" rx="6" class="c-red"/>
+<text x="416.71" y="202" class="t t-s t-b" text-anchor="start">3 ns</text>
+<text x="840" y="202" class="t t-b" text-anchor="end">≈ 29 GB/s</text>
+<text x="20" y="256" class="t t-b" text-anchor="start">Caché L3</text>
+<text x="150" y="256" class="t t-s t-m" text-anchor="start">8 MiB</text>
+<rect x="250" y="238" width="218.557" height="26" rx="6" class="c-fis"/>
+<text x="476.557" y="256" class="t t-s t-b" text-anchor="start">10,5 ns</text>
+<text x="840" y="256" class="t t-b" text-anchor="end">≈ 19 GB/s</text>
+<text x="20" y="310" class="t t-b" text-anchor="start">Memoria RAM</text>
+<text x="150" y="310" class="t t-s t-m" text-anchor="start">16 GiB</text>
+<rect x="250" y="292" width="303.003" height="26" rx="6" class="c-apl"/>
+<text x="561.003" y="310" class="t t-s t-b" text-anchor="start">61,5 ns</text>
+<text x="840" y="310" class="t t-b" text-anchor="end">≈ 17 GB/s</text>
+<line x1="250" y1="62" x2="250" y2="330" class="ln"/>
+<text x="20" y="352" class="t t-s t-m" text-anchor="start">Latencias: Core i7-6700 a 4 GHz (7-cpu.com). Ancho de banda: programa 03-niveles.c, un hilo, bucle escalar; el pico de la RAM (34,1 GB/s) es del chip entero.</text>
+</svg></div><figcaption><b>La escalera de memoria del equipo de referencia.</b> Cada fila es un nivel; la barra, su latencia en escala logarítmica (de 0,25 ns a 61,5 ns), y a la derecha el ancho de banda de lectura secuencial escalar medido con un hilo. Entre la L1 y la RAM hay un factor de 60 en latencia y de menos de 2 en ancho de banda de un solo hilo.</figcaption></figure><div class="prose"><p>Dos magnitudes distintas se esconden en la tabla, y conviene no confundirlas. La <b>latencia</b> (<i>latency</i>) es cuánto tarda en llegar el primer dato de un pedido; el <b>ancho de banda</b> (<i>bandwidth</i>) es cuántos bytes por segundo llegan una vez que el flujo está corriendo. Son como una tubería: la latencia es el tiempo que tarda la primera gota desde la llave hasta el vaso, y el ancho de banda son los litros por segundo cuando el agua ya corre.</p><p>Los dos se unen en la <b>ley de Little</b> (<i>Little's law</i>): para mantener un flujo de <span class="math">B</span> bytes por segundo con una latencia <span class="math">L</span>, hay que tener siempre en vuelo <span class="math">B \times L</span> bytes. Para exprimir los 34,1 GB/s de la RAM con 61,5 ns de latencia:</p><div class="math-display">34{,}1\ \text{GB/s} \times 61{,}5\ \text{ns} \approx 2.100\ \text{B} \approx 33\ \text{líneas de 64 B pedidas a la vez}</div><p>Un solo núcleo no puede tener tantos pedidos pendientes (tiene del orden de diez a veinte búferes para fallos pendientes), y por eso mide 17 GB/s en la tabla y no 34. Medido en la otra dirección: 17 GB/s × 61,5 ns son unas 16 líneas en vuelo. Por eso repartir el trabajo entre núcleos sube el ancho de banda total, y la latencia, que no se puede acortar, se <i>esconde</i> con paralelismo: tener muchos pedidos en vuelo a la vez es lo que hacen los precargadores, la ejecución fuera de orden, los hilos SMT (<i>simultaneous multithreading</i>, dos hilos por núcleo) y, a lo grande, la GPU (<i>graphics processing unit</i>, unidad de procesamiento gráfico) del capítulo 8.</p><p>Para medir la latencia sin que el procesador se adelante se usa una lista circular en orden aleatorio: cada dato dice cuál es el siguiente, así que no se puede pedir el próximo hasta que llegue el actual.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">for (size_t i = 0; i &lt; pasos; i++)</span>
+<span class="ln">    p = lista[p];          /* cada acceso depende del anterior */</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Con la lista de 16 KiB cada paso cuesta 1,4 ns (medido; la latencia publicada es 1 ns), que es la L1; con 256 MiB, unos 109 ns, que es la RAM más la traducción de direcciones de una lista aleatoria (la latencia de 61,5 ns de la tabla es la publicada, sin ese costo). La conclusión práctica es una sola: <b>un acceso a la RAM cuesta más de cien veces lo que una suma</b>, y el hardware se las arregla para que casi nunca se note, siempre que el programa colabore.</p></div></section>
+<section><h2>Localidad temporal y espacial; recorrer una matriz por filas o por columnas</h2><div class="prose"><p>La colaboración del programa tiene nombre: <b>localidad</b> (<i>locality</i>). Hay dos clases, y las dos las aprovecha la caché sin que se lo pidan.</p><p>La <b>localidad temporal</b> (<i>temporal locality</i>) es usar de nuevo un dato que se usó hace poco: el dato sigue en la caché. La <b>localidad espacial</b> (<i>spatial locality</i>) es usar un dato vecino de uno que se usó hace poco: llegó en la misma línea. Una caché de líneas de 64 bytes trae 16 <code>float</code> por cada fallo; si el programa usa los 16, pagó una latencia por 16 datos.</p></div><div class="analogia"><b>Imagínalo así</b><p>Una biblioteca presta los libros en cajas de 16. Si vas por un libro de historia y la caja trae otros 15 de historia, y los necesitas, hiciste un viaje por 16. Si necesitas uno solo de cada caja, hiciste 16 viajes por 16 libros y tiraste a la basura el 94 % de lo que cargaste. La localidad espacial es pedir libros que estén en la misma caja; la temporal, no devolverlos mientras sigas con el tema.</p></div><div class="prose"><p>El ejemplo más claro es recorrer una matriz. En C las matrices se guardan <b>por filas</b> (<i>row-major</i>): <code>A[i*n + j]</code> y <code>A[i*n + j + 1]</code> son vecinos en memoria. Sumar todos los elementos puede hacerse en dos órdenes:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">for (int i = 0; i &lt; n; i++)          /* por filas: el bucle interno recorre j */</span>
+<span class="ln">    for (int j = 0; j &lt; n; j++)</span>
+<span class="ln">        suma += m[i*n + j];</span>
+<span class="ln"></span>
+<span class="ln">for (int j = 0; j &lt; n; j++)          /* por columnas: el bucle interno recorre i */</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++)</span>
+<span class="ln">        suma += m[i*n + j];</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Hacen exactamente las mismas 16,7 millones de sumas con una matriz de 4096 × 4096 <code>float</code> (64 MiB). Medido en el equipo de referencia, la primera tarda <b>21,5 ms</b> y la segunda <b>196,6 ms</b>: 9,1 veces más.</p></div><figure class="fig fig-esquema" id="03-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:760px" role="img" aria-label="Una matriz de floats guardada por filas, con líneas de caché de 64 bytes, o 16 floats. Arriba, el recorrido por filas: los 16 primeros elementos de la fila caen en una sola línea, así que un fallo trae 16 datos útiles. Abajo, el recorrido por columnas: cada elemento de una columna está en una línea distinta, así que cada acceso trae una línea y usa un solo dato de los 16. Con una matriz de 4096 por 4096 floats, por filas tarda 21,5 ms y por columnas 196,6 ms, 9,1 veces más." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s032-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s032-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s032-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s032-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s032-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s032-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">RECORRER LA MISMA MATRIZ POR FILAS O POR COLUMNAS</text>
+<text x="20" y="52" class="t t-b k-enl" text-anchor="start">POR FILAS: el bucle interno avanza por j</text>
+<text x="50" y="82" class="t t-xs t-m" text-anchor="end">fila 0</text>
+<rect x="60" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="84" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="108" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="132" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="156" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="180" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="204" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="228" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="252" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="276" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="300" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="324" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="348" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="372" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="396" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="420" y="64" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="444" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="64" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="64" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="106" class="t t-xs t-m" text-anchor="end">fila 1</text>
+<rect x="60" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="84" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="88" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="88" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="130" class="t t-xs t-m" text-anchor="end">fila 2</text>
+<rect x="60" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="84" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="112" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="112" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="154" class="t t-xs t-m" text-anchor="end">fila 3</text>
+<rect x="60" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="84" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="136" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="136" width="22" height="22" rx="2" class="caja"/>
+<line x1="443" y1="62" x2="443" y2="88" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="86" x2="443" y2="112" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="110" x2="443" y2="136" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="134" x2="443" y2="160" class="ln" style="stroke-width:2.4"/>
+<text x="60" y="178" class="t t-s" text-anchor="start">una línea de caché = 16 floats de la misma fila: 1 fallo, 15 aciertos</text>
+<path d="M66 56 H430" class="ln s-enl" marker-end="url(#s032-enl)" style="fill:none;stroke-width:2"/>
+<text x="20" y="236" class="t t-b k-apl" text-anchor="start">POR COLUMNAS: el bucle interno avanza por i</text>
+<text x="50" y="266" class="t t-xs t-m" text-anchor="end">fila 0</text>
+<rect x="60" y="248" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="84" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="248" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="248" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="290" class="t t-xs t-m" text-anchor="end">fila 1</text>
+<rect x="60" y="272" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="84" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="272" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="272" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="314" class="t t-xs t-m" text-anchor="end">fila 2</text>
+<rect x="60" y="296" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="84" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="296" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="296" width="22" height="22" rx="2" class="caja"/>
+<text x="50" y="338" class="t t-xs t-m" text-anchor="end">fila 3</text>
+<rect x="60" y="320" width="22" height="22" rx="2" class="c-enl"/>
+<rect x="84" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="108" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="132" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="156" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="180" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="204" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="228" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="252" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="276" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="300" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="324" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="348" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="372" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="396" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="420" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="444" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="468" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="492" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="516" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="540" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="564" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="588" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="612" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="636" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="660" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="684" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="708" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="732" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="756" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="780" y="320" width="22" height="22" rx="2" class="caja"/>
+<rect x="804" y="320" width="22" height="22" rx="2" class="caja"/>
+<line x1="443" y1="246" x2="443" y2="272" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="270" x2="443" y2="296" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="294" x2="443" y2="320" class="ln" style="stroke-width:2.4"/>
+<line x1="443" y1="318" x2="443" y2="344" class="ln" style="stroke-width:2.4"/>
+<path d="M66 252 v88" class="ln s-apl" marker-end="url(#s032-apl)" style="fill:none;stroke-width:2"/>
+<text x="120" y="362" class="t t-s" text-anchor="start">cada elemento de la columna está en una línea distinta: 1 fallo por acceso, y de la línea solo se usan 4 de 64 bytes</text>
+<text x="120" y="378" class="t t-s t-m" text-anchor="start">(en una matriz de 4096 floats por fila, las filas están separadas 16 KiB: además, las líneas chocan en los mismos conjuntos)</text>
+<rect x="20" y="408" width="820" height="92" rx="8" class="caja"/>
+<text x="34" y="430" class="t t-b" text-anchor="start">Medido en el equipo de referencia: suma de una matriz de 4096 × 4096 floats (64 MiB)</text>
+<text x="34" y="456" class="t t-s" text-anchor="start">por filas</text>
+<rect x="140" y="442" width="61.2411" height="18" rx="3" class="c-enl"/>
+<text x="209.241" y="456" class="t t-s t-b" text-anchor="start">21,5 ms</text>
+<text x="34" y="480" class="t t-s" text-anchor="start">por columnas</text>
+<rect x="140" y="466" width="560" height="18" rx="3" class="c-apl"/>
+<text x="708" y="480" class="t t-s t-b" text-anchor="start">196,6 ms</text>
+<text x="700" y="468" class="t t-b k-apl" text-anchor="start">× 9,1</text>
+</svg></div><figcaption><b>Filas contra columnas.</b> Una cuadrícula de <code>float</code> con la línea de caché de 64 bytes marcada cada 16 elementos. Arriba, por filas: el primer acceso trae una línea y los 15 siguientes aciertan. Abajo, por columnas: cada acceso cae en otra fila, es decir, en otra línea, y de cada línea de 64 bytes se usan 4. Debajo, la medición: 21,5 ms frente a 196,6 ms.</figcaption></figure><div class="prose"><p>¿Por qué 9,1 veces y no 16? Porque el hardware ayuda a ambos recorridos (el precargador (<i>prefetcher</i>) de la caché detecta saltos regulares y pide líneas por adelantado), y porque el procesador esconde parte de la latencia. Pero hay un detalle peor, propio de las matrices cuyo ancho es una potencia de dos: las filas están separadas 4096 × 4 = 16 KiB, así que todos los elementos de una columna caen en <b>el mismo conjunto</b> de la L1 (que tiene 64 conjuntos de 8 vías), y solo pueden vivir 8 líneas a la vez: es el fallo de conflicto de las tres C. Agregar 16 <code>float</code> de relleno al final de cada fila baja el recorrido por columnas de 176 a 127 ms en otra corrida; el resto es la línea desperdiciada.</p><p>El mismo efecto es el que separa las dos primeras versiones de la multiplicación de matrices. En <code>matmul_ijk</code> el bucle interno recorre <code>k</code>: <code>A[i][k]</code> avanza por la fila (bien) y <code>B[k][j]</code> salta <code>n</code> <code>float</code> en cada paso (mal: recorre una columna). En <code>matmul_ikj</code> se intercambian los dos bucles de adentro y el bucle interno recorre <code>j</code>: <code>B[k][j]</code> y <code>C[i][j]</code> avanzan por filas, y <code>A[i][k]</code> es constante y se queda en un registro.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* ijk: la versión de libro */                   /* ikj: mismo cálculo, otro orden */</span>
+<span class="ln">for (i...) for (j...) {                          for (i...) for (k...) {</span>
+<span class="ln">    suma = 0;                                        a = A[i*n + k];</span>
+<span class="ln">    for (k...)                                       for (j...)</span>
+<span class="ln">        suma += A[i*n+k] * B[k*n+j];                     C[i*n+j] += a * B[k*n+j];</span>
+<span class="ln">    C[i*n+j] = suma; }                           }</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Contando fallos de caché por cada vuelta del bucle interno, con líneas de 16 <code>float</code>:</p><div class="tbl"><table><thead><tr><th>Orden</th><th><code>A</code></th><th><code>B</code></th><th><code>C</code></th><th>Fallos por vuelta</th></tr></thead><tbody><tr><td><code>ijk</code></td><td>1/16 (fila)</td><td>1 (columna)</td><td>0 (registro)</td><td>≈ 1,06</td></tr><tr><td><code>ikj</code></td><td>0 (registro)</td><td>1/16 (fila)</td><td>1/16 (fila)</td><td>0,125</td></tr><tr><td><code>jki</code></td><td>1 (columna)</td><td>0 (registro)</td><td>1 (columna)</td><td>2</td></tr></tbody></table></div><p>Con n = 1024 y un hilo, <code>ijk</code> rinde <b>1,1 GFLOP/s (1,93 s)</b> e <code>ikj</code> <b>21,9 GFLOP/s (0,098 s)</b>: veinte veces más rápida solo por el orden de los bucles. Si además se le prohíbe al compilador vectorizar (<code>-fno-vectorize</code>), <code>ikj</code> baja a 4,1 GFLOP/s: de ese factor de 20, unas 3,7 veces son del orden y 5,3 de las instrucciones vectoriales (capítulo 6). Y el compilador no suele cambiar el orden solo: con <code>float</code>, reordenar las sumas cambia los redondeos, y por omisión no se arriesga.</p></div></section>
+<section><h2>Bloques (<i>tiling</i>): reordenar el cálculo para que quepa en la caché</h2><div class="prose"><p>El orden <code>ikj</code> arregló la localidad espacial, pero deja un problema de localidad temporal. Para calcular una fila de <code>C</code>, recorre <b>toda</b> <code>B</code> (4 MiB con n = 1024); para la fila siguiente, la recorre otra vez. Si <code>B</code> no cabe en la caché, cada pasada la trae de nuevo desde abajo: la caché no sirve para reutilizar, solo para amortiguar.</p><p>La solución se llama <b>bloques</b> o <b>teselas</b> (<i>tiling</i>, <i>blocking</i>): partir el cálculo en trozos de <span class="math">b \times b</span> y terminar todo lo que se pueda hacer con un trozo antes de pasar al siguiente. Es la misma idea de quien estudia con una mesa pequeña: no pone los tres libros completos, trabaja un capítulo de cada uno hasta terminarlo y solo entonces cambia. La mesa es la caché: importa cuántas veces se usa lo que se trajo antes de devolverlo.</p><p>Para la multiplicación, cada matriz se parte en bloques y se calcula un bloque de <code>C</code> a la vez, sumando los productos de los bloques de <code>A</code> y <code>B</code> que le corresponden:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">for (int ii = 0; ii &lt; n; ii += b)            /* bloque de filas de C y A    */</span>
+<span class="ln">  for (int kk = 0; kk &lt; n; kk += b)          /* bloque de la dimensión común */</span>
+<span class="ln">    for (int jj = 0; jj &lt; n; jj += b)        /* bloque de columnas de C y B  */</span>
+<span class="ln">      for (int i = ii; i &lt; ii + b; i++)      /* las tres teselas de b × b */</span>
+<span class="ln">        for (int k = kk; k &lt; kk + b; k++) {</span>
+<span class="ln">            float a = A[i*n + k];</span>
+<span class="ln">            for (int j = jj; j &lt; jj + b; j++)</span>
+<span class="ln">                C[i*n + j] += a * B[k*n + j];</span>
+<span class="ln">        }</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Los tres bucles de afuera eligen tres bloques de <span class="math">b \times b</span> (uno de <code>A</code>, uno de <code>B</code>, uno de <code>C</code>); los tres de adentro son la multiplicación <code>ikj</code> de siempre, pero sobre ellos. Si los tres caben en la caché, durante los <span class="math">b^3</span> productos del bloque no hay un solo fallo, salvo el primero de cada línea.</p></div><figure class="fig fig-esquema" id="03-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:760px" role="img" aria-label="Multiplicación de matrices por bloques. C igual a A por B, cada matriz dividida en bloques de b por b. Se resalta el bloque de C en las posiciones ii, jj, la franja de bloques de A en la fila ii, y la franja de bloques de B en la columna jj. En cada paso se multiplica un bloque de A por un bloque de B y se suma al bloque de C. Con b igual a 64, cada bloque tiene 64 por 64 floats, 16 KiB; los tres suman 48 KiB, que caben en la L2 de 256 KiB aunque no en la L1 de 32 KiB. Cada dato del bloque se usa 64 veces antes de salir de la caché." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s033-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s033-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s033-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s033-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s033-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s033-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">POR BLOQUES: TRABAJAR CON TRES TESELAS QUE CABEN EN LA CACHÉ</text>
+<text x="160" y="60" class="t t-b" text-anchor="middle">C</text>
+<rect x="40" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="240" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="40" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="110" width="38" height="38" rx="3" class="c-apl"/>
+<rect x="240" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="40" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="240" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="40" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="240" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="40" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="240" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="40" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="80" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="120" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="160" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="200" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="240" y="270" width="38" height="38" rx="3" class="caja"/>
+<text x="296" y="195" class="t t-b" text-anchor="middle">=</text>
+<text x="450" y="60" class="t t-b" text-anchor="middle">A</text>
+<rect x="330" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="370" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="410" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="450" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="490" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="530" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="330" y="110" width="38" height="38" rx="3" class="c-enl apagado"/>
+<rect x="370" y="110" width="38" height="38" rx="3" class="c-enl apagado"/>
+<rect x="410" y="110" width="38" height="38" rx="3" class="c-enl"/>
+<rect x="450" y="110" width="38" height="38" rx="3" class="c-enl apagado"/>
+<rect x="490" y="110" width="38" height="38" rx="3" class="c-enl apagado"/>
+<rect x="530" y="110" width="38" height="38" rx="3" class="c-enl apagado"/>
+<rect x="330" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="370" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="410" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="450" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="490" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="530" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="330" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="370" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="410" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="450" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="490" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="530" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="330" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="370" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="410" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="450" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="490" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="530" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="330" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="370" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="410" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="450" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="490" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="530" y="270" width="38" height="38" rx="3" class="caja"/>
+<text x="588" y="195" class="t t-b" text-anchor="middle">×</text>
+<text x="740" y="60" class="t t-b" text-anchor="middle">B</text>
+<rect x="620" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="70" width="38" height="38" rx="3" class="c-red apagado"/>
+<rect x="820" y="70" width="38" height="38" rx="3" class="caja"/>
+<rect x="620" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="110" width="38" height="38" rx="3" class="c-red apagado"/>
+<rect x="820" y="110" width="38" height="38" rx="3" class="caja"/>
+<rect x="620" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="150" width="38" height="38" rx="3" class="c-red"/>
+<rect x="820" y="150" width="38" height="38" rx="3" class="caja"/>
+<rect x="620" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="190" width="38" height="38" rx="3" class="c-red apagado"/>
+<rect x="820" y="190" width="38" height="38" rx="3" class="caja"/>
+<rect x="620" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="230" width="38" height="38" rx="3" class="c-red apagado"/>
+<rect x="820" y="230" width="38" height="38" rx="3" class="caja"/>
+<rect x="620" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="660" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="700" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="740" y="270" width="38" height="38" rx="3" class="caja"/>
+<rect x="780" y="270" width="38" height="38" rx="3" class="c-red apagado"/>
+<rect x="820" y="270" width="38" height="38" rx="3" class="caja"/>
+<text x="40" y="330" class="t t-s k-apl" text-anchor="start">bloque C[ii, jj]: se queda en la caché</text>
+<text x="330" y="330" class="t t-s k-enl" text-anchor="start">bloque A[ii, kk]: cambia con kk</text>
+<text x="620" y="330" class="t t-s k-red" text-anchor="start">bloque B[kk, jj]: cambia con kk</text>
+<rect x="20" y="356" width="820" height="96" rx="8" class="caja"/>
+<text x="34" y="378" class="t t-s t-mono" text-anchor="start">for ii, for jj (bloques de C):   for kk:   C[ii,jj] += A[ii,kk] · B[kk,jj]   (los tres bloques de b × b caben en la caché)</text>
+<text x="34" y="400" class="t t-s" text-anchor="start">b = 64: 64 × 64 × 4 B = 16 KiB por bloque; los tres suman 48 KiB, caben en la L2 (256 KiB) y no en la L1 (32 KiB).</text>
+<text x="34" y="418" class="t t-s" text-anchor="start">Reutilización: cada dato del bloque participa en 64 productos antes de salir. Menos tráfico: 2n³/b floats en lugar de 2n³.</text>
+<text x="34" y="436" class="t t-s t-m" text-anchor="start">Con b = 64 el tráfico hacia el nivel de abajo es 2n³/64 = n³/32 floats; la ikj, que recorre B entera por cada fila de A, mueve n³.</text>
+</svg></div><figcaption><b>Una multiplicación por bloques.</b> Tres matrices divididas en teselas. En rojo, el bloque de C que se está calculando y que se queda en la caché; en verde, el bloque de A de la franja de filas; en azul, el bloque de B de la franja de columnas. Al avanzar <code>kk</code> cambian los bloques de A y B y el de C acumula. Debajo, el tamaño: con b = 64, cada bloque son 16 KiB y los tres, 48 KiB.</figcaption></figure><div class="prose"><p>La regla para elegir <span class="math">b</span> es que los tres bloques quepan en el nivel de caché que se quiere aprovechar: <span class="math">3 \times b^2 \times 4\ \text{B} \le M</span>, es decir, <span class="math">b \le \sqrt{M/12}</span>. Para la L1 de 32 KiB, <span class="math">b \le 52</span>; para la L2 de 256 KiB, <span class="math">b \le 147</span>. En el equipo de referencia:</p><div class="tbl"><table><thead><tr><th>Bloque <code>b</code></th><th>Tres bloques</th><th>Cabe en</th><th>Usos de cada dato traído</th></tr></thead><tbody><tr><td>16</td><td>3 KiB</td><td>L1</td><td>16</td></tr><tr><td>32</td><td>12 KiB</td><td>L1</td><td>32</td></tr><tr><td>64</td><td>48 KiB</td><td>L2 (no en L1)</td><td>64</td></tr><tr><td>128</td><td>192 KiB</td><td>L2</td><td>128</td></tr></tbody></table></div><p>El tráfico hacia el nivel de abajo baja de <span class="math">n^3</span> <code>float</code> (lo que mueve <code>ikj</code> al releer <code>B</code> en cada fila de <code>A</code>) a <span class="math">2n^3/b</span> más <span class="math">n^2</span> de <code>C</code>. Con b = 64 es 32 veces menos. Que no se pueda hacer mucho mejor lo demostraron Hong y Kung en 1981: cualquier forma de multiplicar matrices con una memoria rápida de <span class="math">M</span> palabras mueve al menos del orden de <span class="math">n^3/\sqrt{M}</span> palabras, y los bloques lo alcanzan. Los bloques no son un truco: son lo mejor posible, salvo constantes.</p><p>El mismo recurso sirve en cualquier cálculo con reutilización: la transposición, el filtro del curso (tiras de filas con sus vecinas, el <i>halo</i>) o un recorrido de grafos. Y si no se quiere elegir <span class="math">b</span>, la recursión lo hace sola: un algoritmo que parte la matriz por la mitad hasta que cabe, sin conocer el tamaño de la caché, se llama <b>independiente de la caché</b> (<i>cache-oblivious</i>), y se relaciona con <a href="https://aaramirez.github.io/algoritmos/02-divide-y-venceras.html" target="_blank" rel="noopener">Divide y vencerás</a>, de Algoritmos.</p></div><div class="lab" id="03-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Simulador de caché: recorre una matriz en distintos órdenes y mira aciertos, fallos y tiempo</h3></div><p class="hint">Elige «Multiplicar matrices» con n = 128: la <code>ijk</code> falla en la L1 el 50,6 % de los accesos; la <code>ikj</code>, el 2,1 %; los bloques de 32, el 0,2 %. Pasa a la caché reducida y mira cómo se separan los tiempos. Después cambia a «Sumar una matriz» y compara filas con columnas, y a la transposición para ver el efecto de los bloques con una matriz de 256 × 256.</p><style>
+[id="03-lab-1"] .m3a-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="03-lab-1"] .m3a-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="03-lab-1"] .m3a-svg .m{fill:var(--muted)}
+[id="03-lab-1"] .m3a-svg .cl{fill:var(--card)}
+</style>
+<div class="opciones">
+  <label>Qué recorre el programa
+    <select id="m3a-fam">
+      <option value="suma">Sumar una matriz: por filas y por columnas</option>
+      <option value="transp">Transponer una matriz: ingenua y por bloques</option>
+      <option value="mm" selected>Multiplicar matrices: ijk, ikj y por bloques</option>
+    </select>
+  </label>
+  <label>Tamaño de la matriz (n × n floats)
+    <select id="m3a-n">
+      <option value="64">64 × 64 (16 KiB)</option>
+      <option value="128" selected>128 × 128 (64 KiB)</option>
+      <option value="256">256 × 256 (256 KiB; la multiplicación tarda unos segundos)</option>
+    </select>
+  </label>
+  <label>Bloque b
+    <select id="m3a-b">
+      <option value="8">8</option>
+      <option value="16">16</option>
+      <option value="32" selected>32</option>
+      <option value="64">64</option>
+    </select>
+  </label>
+  <label>Caché simulada
+    <select id="m3a-cache">
+      <option value="real">Las del equipo de referencia: L1 32 KiB, L2 256 KiB, L3 8 MiB</option>
+      <option value="red">Reducidas: L1 4 KiB, L2 32 KiB, L3 256 KiB</option>
+    </select>
+  </label>
+</div>
+<svg class="m3a-svg" id="m3a-svg" viewBox="0 0 700 240" role="img" aria-label="Barras apiladas que muestran en qué nivel de la jerarquía acierta cada acceso a memoria (L1, L2, L3 o RAM) para cada orden de recorrido, con el tiempo simulado de cada uno"></svg>
+<div class="legend"><span><i style="background:var(--c-enl)"></i>acierta en la L1</span><span><i style="background:var(--c-red)"></i>en la L2</span><span><i style="background:var(--c-fis)"></i>en la L3</span><span><i style="background:var(--c-apl)"></i>llega a la RAM</span></div>
+<div class="readout texto" id="m3a-out" aria-live="polite"></div>
+<p class="hint">Cada acceso del programa (un <code>float</code> de 4 bytes) se busca en una L1, una L2 y una L3 de líneas de 64 bytes con reemplazo LRU, y se le cobra la latencia del nivel donde acierta: 0,3 ns la L1 (una vez solapada con el cálculo), 3 ns la L2, 10,5 ns la L3 y 61,5 ns la RAM. El tiempo es una cota pesimista porque no modela los precargadores ni los fallos solapados. El bloque <code>b</code> solo cuenta en la transposición y la multiplicación por bloques.</p></div></section>
+<section><h2>Intensidad aritmética: operaciones por byte movido</h2><div class="prose"><p>Hasta aquí se contó el desempeño en tiempo. Falta una medida que diga <b>cuánta memoria necesita un algoritmo por cada operación</b>, independiente de la máquina. Es la <b>intensidad aritmética</b> (<i>arithmetic intensity</i>): operaciones de punto flotante (FLOP) por byte movido entre la memoria y el procesador.</p><div class="math-display">I = \frac{\text{FLOP}}{\text{bytes movidos}}</div></div><div class="analogia"><b>Imagínalo así</b><p>Dos cocinas con el mismo almacén lejano. En la ensalada, cada ingrediente que se trae se corta una vez y se sirve: se pasa más tiempo en el camino que en la tabla. En un guiso de seis horas, con la misma bolsa se trabaja toda la tarde: lo que cuenta es la hornilla. La intensidad es cuánto se cocina por cada viaje.</p></div><div class="prose"><p>Se calcula sobre el caso ideal: cada dato necesario se trae una vez y cada resultado se escribe una vez, con una caché que no se equivoca.</p><ul><li><b>El filtro.</b> Por cada píxel, ideal: 4 B leídos y 4 B escritos, 8 B en total, y <span class="math">(2r+1)^2</span> FLOP. Con el radio por omisión (r = 4, ventana de 81 píxeles) son 81 FLOP por 8 B: <b>10,125 FLOP/B</b>. Crece con el radio porque la misma foto se usa para más cuentas: r = 1, 1,125; r = 2, 3,125; r = 8, 36,125.</li><li><b>La multiplicación de matrices.</b> <span class="math">2n^3</span> FLOP sobre tres matrices de <span class="math">n^2</span> <code>float</code> (12 <span class="math">n^2</span> bytes, si se leen <code>A</code> y <code>B</code> y se escribe <code>C</code> una vez): <span class="math">I = 2n^3/(12n^2) = n/6</span>. Con n = 1024, <b>170,7 FLOP/B</b>. Crece con <span class="math">n</span>: cada dato de <code>A</code> participa en <span class="math">n</span> productos.</li><li><b>Una suma de vectores</b> <code>y[i] += a * x[i]</code>: 2 FLOP por 12 B (leer <code>x</code>, leer <code>y</code>, escribir <code>y</code>): 0,167 FLOP/B. Nunca habrá un tamaño ni un orden que la haga limitada por cómputo.</li></ul></div><figure class="fig fig-comparacion" id="03-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 400" style="min-width:760px" role="img" aria-label="Intensidad aritmética en operaciones de punto flotante por byte movido, en escala logarítmica, con la línea del punto de quiebre del equipo de referencia en 12,75 FLOP/B. El filtro con radio 1 tiene 1,125; con radio 2, 3,125; con radio 4, 10,125 (limitado por memoria, justo antes del quiebre); con radio 8, 36,125 (limitado por cómputo). La multiplicación de matrices de 1024 tiene 170,7 si se reutilizan los datos; la versión ijk se comporta como si tuviera 0,03 porque trae una línea de 64 bytes por cada 4 que usa." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s034-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s034-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s034-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s034-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s034-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s034-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">INTENSIDAD ARITMÉTICA: CUÁNTAS OPERACIONES POR CADA BYTE QUE VIAJA</text>
+<text x="20" y="76" class="t t-s t-b" text-anchor="start">Filtro, r = 1</text>
+<rect x="250" y="60" width="225.627" height="22" rx="3" class="c-fis"/>
+<text x="483.627" y="76" class="t t-s t-b" text-anchor="start">1,125 FLOP/B</text>
+<text x="20" y="112" class="t t-s t-b" text-anchor="start">Filtro, r = 2</text>
+<rect x="250" y="96" width="274.434" height="22" rx="3" class="c-fis"/>
+<text x="532.434" y="112" class="t t-s t-b" text-anchor="start">3,125 FLOP/B</text>
+<text x="20" y="148" class="t t-s t-b" text-anchor="start">Filtro, r = 4 (por omisión)</text>
+<rect x="250" y="132" width="330.593" height="22" rx="3" class="c-fis"/>
+<text x="588.593" y="148" class="t t-s t-b" text-anchor="start">10,1 FLOP/B</text>
+<text x="20" y="184" class="t t-s t-b" text-anchor="start">Filtro, r = 8</text>
+<rect x="250" y="168" width="391.359" height="22" rx="3" class="c-enl"/>
+<text x="649.359" y="184" class="t t-s t-b" text-anchor="start">36,1 FLOP/B</text>
+<text x="20" y="220" class="t t-s t-b" text-anchor="start">Matmul ijk, efectiva</text>
+<rect x="250" y="204" width="54.4335" height="22" rx="3" class="c-apl"/>
+<text x="312.434" y="220" class="t t-s t-b" text-anchor="start">0,031 FLOP/B</text>
+<text x="20" y="256" class="t t-s t-b" text-anchor="start">Matmul ikj (B por filas)</text>
+<rect x="250" y="240" width="186.887" height="22" rx="3" class="c-fis"/>
+<text x="444.887" y="256" class="t t-s t-b" text-anchor="start">0,500 FLOP/B</text>
+<text x="20" y="292" class="t t-s t-b" text-anchor="start">Matmul por bloques, b = 64</text>
+<rect x="250" y="276" width="350.936" height="22" rx="3" class="c-enl"/>
+<text x="608.936" y="292" class="t t-s t-b" text-anchor="start">15,5 FLOP/B</text>
+<text x="20" y="328" class="t t-s t-b" text-anchor="start">Matmul ideal, n = 1024</text>
+<rect x="250" y="312" width="465.546" height="22" rx="3" class="c-enl"/>
+<text x="723.546" y="328" class="t t-s t-b" text-anchor="start">170,7 FLOP/B</text>
+<line x1="250" y1="340" x2="250" y2="346" class="ln"/>
+<text x="250" y="360" class="t t-s t-m" text-anchor="middle">0,01</text>
+<line x1="360" y1="340" x2="360" y2="346" class="ln"/>
+<text x="360" y="360" class="t t-s t-m" text-anchor="middle">0,1</text>
+<line x1="470" y1="340" x2="470" y2="346" class="ln"/>
+<text x="470" y="360" class="t t-s t-m" text-anchor="middle">1</text>
+<line x1="580" y1="340" x2="580" y2="346" class="ln"/>
+<text x="580" y="360" class="t t-s t-m" text-anchor="middle">10</text>
+<line x1="690" y1="340" x2="690" y2="346" class="ln"/>
+<text x="690" y="360" class="t t-s t-m" text-anchor="middle">100</text>
+<line x1="800" y1="340" x2="800" y2="346" class="ln"/>
+<text x="800" y="360" class="t t-s t-m" text-anchor="middle">1.000</text>
+<line x1="250" y1="340" x2="800" y2="340" class="ln"/>
+<line x1="591.606" y1="46" x2="591.606" y2="340" class="ln ln-d" style="stroke:var(--warm);stroke-width:1.8"/>
+<text x="591.606" y="40" class="t t-s t-b" text-anchor="middle" style="fill:var(--warm)">quiebre 12,75</text>
+<text x="320" y="378" class="t t-s t-m" text-anchor="start">← limitado por memoria</text>
+<text x="720" y="378" class="t t-s t-m" text-anchor="middle">limitado por cómputo →</text>
+</svg></div><figcaption><b>Intensidad aritmética, en escala logarítmica.</b> Una barra por caso, desde la <code>ijk</code> efectiva (0,03 FLOP/B) hasta la multiplicación ideal (170,7). La línea punteada es el quiebre del equipo de referencia: 12,75 FLOP/B. El filtro con r = 4 está a la izquierda, por muy poco; con r = 8, a la derecha.</figcaption></figure><div class="prose"><p>La intensidad es una propiedad del <b>algoritmo y de cómo se ejecuta</b>. Aquí hay dos valores por programa. La intensidad <i>ideal</i> es la de arriba. La <i>efectiva</i> es la que sale de contar lo que de verdad viaja. En <code>matmul_ijk</code>, cada acceso a <code>B[k][j]</code> trae una línea de 64 B para usar 4: el tráfico es 16 veces lo ideal, y por cada 2 FLOP viajan unos 64 B, es decir, 0,031 FLOP/B. Se comporta como un programa de intensidad bajísima aunque el algoritmo sea de 170,7 FLOP/B. Los bloques y el cambio de orden no cambian el algoritmo: acercan la intensidad efectiva a la ideal.</p><p>También depende de <i>cuál</i> nivel se mira: un programa puede ser de intensidad alta frente a la RAM (los bloques caben en la L3) y baja frente a la L1. El modelo que sigue usa una sola, la del nivel que sea el cuello de botella.</p></div></section>
+<section><h2>El modelo <i>roofline</i>: el techo de cómputo y el de memoria</h2><div class="prose"><p>Un procesador tiene dos límites de velocidad independientes. Puede hacer a lo sumo <span class="math">P</span> operaciones por segundo (el <b>pico de cómputo</b>, <i>peak performance</i>), y puede mover a lo sumo <span class="math">BW</span> bytes por segundo desde la memoria (el <b>ancho de banda</b>). Un programa con intensidad <span class="math">I</span> no puede ir más rápido que ninguno de los dos:</p><div class="math-display">\text{rendimiento alcanzable} \le \min\left(P,\ I \times BW\right)</div><p>Esa es la idea del <b>modelo <i>roofline</b></i> (<i>roofline model</i>, «modelo del techo»), de Samuel Williams, Andrew Waterman y David Patterson (2009). Dibujado en una gráfica con la intensidad en el eje horizontal y los GFLOP/s en el vertical, ambos en escala logarítmica, el límite tiene forma de techo de una casa: una <b>pendiente</b> (la memoria, a la izquierda) que sube hasta un <b>punto de quiebre</b> (<i>ridge point</i>) y luego un <b>techo plano</b> (el cómputo, a la derecha).</p><p>El punto de quiebre es <span class="math">P / BW</span>, el <i>balance</i> de la máquina. En el equipo de referencia:</p><ul><li>Pico del chip en punto flotante de 32 bits (FP32, <i>single precision</i>, precisión simple): 4 núcleos × 108,8 GFLOP/s = <b>435,2 GFLOP/s</b> (a 3,4 GHz: 2 unidades FMA, <i>fused multiply-add</i>, multiplicación y suma fusionadas, de 256 bits por núcleo: 32 FLOP por ciclo).</li><li>Ancho de banda de la RAM: DDR4-2133 de dos canales, <b>34,1 GB/s</b>.</li><li>Quiebre: 435,2 / 34,1 = <b>12,75 FLOP/B</b>. Un programa necesita 12,75 operaciones por byte, o unas 51 por cada <code>float</code> traído, para que el cuello de botella sea la aritmética y no la memoria.</li></ul></div><figure class="fig fig-esquema" id="03-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:760px" role="img" aria-label="El modelo roofline del equipo de referencia, en escalas logarítmicas: GFLOP/s en vertical e intensidad aritmética en FLOP por byte en horizontal. La pendiente es el ancho de banda de memoria, 34,1 GB/s; los techos horizontales son 435,2 GFLOP/s con 4 núcleos y AVX2, 108,8 con un núcleo y AVX2 y 13,6 con un núcleo sin vectores. El punto de quiebre del techo más alto está en 12,75 FLOP/B. Puntos medidos: el filtro con r igual a 4, 1,05 GFLOP/s en intensidad 10,1; la multiplicación ijk, 1,1; ikj con n 1024, 21,9, por encima de la pendiente porque B cabe casi entera en la L3; ikj con n 2048, 7,8; por bloques con b 64, 17,6 con n 1024 y 13,8 con n 2048; y NumPy con 8 hilos, 183." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s035-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s035-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s035-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s035-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s035-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s035-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">EL ROOFLINE DEL EQUIPO DE REFERENCIA Y LOS PUNTOS MEDIDOS</text>
+<line x1="90" y1="60" x2="90" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="90" y="456" class="t t-s t-m" text-anchor="middle">0,01</text>
+<line x1="236" y1="60" x2="236" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="236" y="456" class="t t-s t-m" text-anchor="middle">0,1</text>
+<line x1="382" y1="60" x2="382" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="382" y="456" class="t t-s t-m" text-anchor="middle">1</text>
+<line x1="528" y1="60" x2="528" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="528" y="456" class="t t-s t-m" text-anchor="middle">10</text>
+<line x1="674" y1="60" x2="674" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="674" y="456" class="t t-s t-m" text-anchor="middle">100</text>
+<line x1="820" y1="60" x2="820" y2="440" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="820" y="456" class="t t-s t-m" text-anchor="middle">1.000</text>
+<line x1="90" y1="405.347" x2="820" y2="405.347" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="82" y="409.347" class="t t-s t-m" text-anchor="end">1</text>
+<line x1="90" y1="290.231" x2="820" y2="290.231" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="82" y="294.231" class="t t-s t-m" text-anchor="end">10</text>
+<line x1="90" y1="175.116" x2="820" y2="175.116" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="82" y="179.116" class="t t-s t-m" text-anchor="end">100</text>
+<line x1="90" y1="60" x2="820" y2="60" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="82" y="64" class="t t-s t-m" text-anchor="end">1.000</text>
+<text x="820" y="476" class="t t-s t-m" text-anchor="end">intensidad aritmética (FLOP/B)</text>
+<text x="20" y="50" class="t t-s t-m" text-anchor="start">GFLOP/s</text>
+<line x1="114.267" y1="440" x2="543.466" y2="101.593" class="ln s-enl" style="stroke-width:2.4"/>
+<line x1="543.466" y1="101.593" x2="820" y2="101.593" class="ln s-enl" style="stroke-width:2.4"/>
+<text x="816" y="95.5925" class="t t-s t-b k-enl" text-anchor="end">4 núcleos + AVX2: 435,2</text>
+<line x1="114.267" y1="440" x2="455.566" y2="170.899" class="ln s-red" style="stroke-width:1.4;stroke-dasharray:5 4"/>
+<line x1="455.566" y1="170.899" x2="820" y2="170.899" class="ln s-red" style="stroke-width:1.4;stroke-dasharray:5 4"/>
+<text x="816" y="164.899" class="t t-s t-b k-red" text-anchor="end">1 núcleo + AVX2: 108,8</text>
+<line x1="114.267" y1="440" x2="323.715" y2="274.859" class="ln s-fis" style="stroke-width:1.4;stroke-dasharray:5 4"/>
+<line x1="323.715" y1="274.859" x2="820" y2="274.859" class="ln s-fis" style="stroke-width:1.4;stroke-dasharray:5 4"/>
+<text x="816" y="268.859" class="t t-s t-b k-fis" text-anchor="end">1 núcleo escalar: 13,6</text>
+<text x="203.61" y="359.557" class="t t-s t-b" text-anchor="start" transform="rotate(-32 203.61 359.557)">memoria: 34,1 GB/s</text>
+<line x1="159.66" y1="440.2" x2="515.262" y2="159.821" class="ln" style="stroke:var(--muted);stroke-width:1.2;stroke-dasharray:2 4"/>
+<text x="384" y="280.893" class="t t-s t-m" text-anchor="start" transform="rotate(-32 384 280.893)">un núcleo: 16,6 GB/s</text>
+<text x="543.404" y="52" class="t t-s t-b" text-anchor="middle" style="fill:var(--warm)">quiebre 12,75</text>
+<line x1="543.404" y1="60" x2="543.404" y2="440" class="ln ln-d" style="stroke:var(--warm);stroke-width:1.2"/>
+<circle cx="162.248" cy="400.582" r="6" class="c-apl" style="stroke-width:2"/>
+<text x="172.248" y="392.582" class="t t-s t-b" text-anchor="start">ijk: 1,1</text>
+<circle cx="528.788" cy="402.908" r="6" class="c-fis" style="stroke-width:2"/>
+<text x="516.788" y="406.908" class="t t-s t-b" text-anchor="end">filtro r = 4: 1,1</text>
+<circle cx="338.05" cy="251.041" r="6" class="c-fis" style="stroke-width:2"/>
+<text x="326.05" y="243.041" class="t t-s t-b" text-anchor="end">ikj n=1024: 21,9</text>
+<circle cx="338.05" cy="302.653" r="6" class="c-fis" style="stroke-width:2"/>
+<text x="350.05" y="320.653" class="t t-s t-b" text-anchor="start">ikj n=2048: 7,8</text>
+<circle cx="555.788" cy="261.969" r="6" class="c-enl" style="stroke-width:2"/>
+<text x="567.788" y="251.969" class="t t-s t-b" text-anchor="start">bloques n=1024: 17,6</text>
+<circle cx="557.004" cy="274.129" r="6" class="c-enl" style="stroke-width:2"/>
+<text x="569.004" y="298.129" class="t t-s t-b" text-anchor="start">bloques n=2048: 13,8</text>
+<circle cx="707.906" cy="144.903" r="6" class="c-red" style="stroke-width:2"/>
+<text x="695.906" y="134.903" class="t t-s t-b" text-anchor="end">NumPy, 8 hilos: 183,0</text>
+<text x="20" y="490" class="t t-s t-m" text-anchor="start">El filtro con r = 4 está a unas 300 veces de su techo (345 GFLOP/s por memoria): lo frena un bucle que el compilador no vectoriza (capítulo 6).</text>
+<text x="20" y="508" class="t t-s t-m" text-anchor="start">ikj con n = 1024 queda sobre la pendiente porque casi todo B vive en la L3; con n = 2048 cae a 7,8, la mitad de 0,5 FLOP/B × 16,6 GB/s.</text>
+</svg></div><figcaption><b>El <i>roofline</i> del equipo de referencia con los puntos medidos.</b> Escalas logarítmicas. La pendiente es la memoria (34,1 GB/s). Los tres techos de cómputo son el chip entero con AVX2 (435,2), un núcleo con AVX2 (108,8) y un núcleo sin vectores (13,6). La línea punteada oscura es lo que sostiene un solo núcleo de la RAM (16,6 GB/s). Los círculos son las mediciones del capítulo.</figcaption></figure><div class="prose"><p>Se pueden poner techos intermedios, uno por cada cosa que el programa no aprovecha: sin SIMD (<i>single instruction, multiple data</i>, una instrucción sobre varios datos; 13,6 por núcleo en vez de 108,8), con un solo núcleo (la mitad de la pendiente de memoria: 16,6 GB/s medidos para un núcleo). Esa es la forma en que el modelo da una dirección: se mira de qué techo cuelga el punto y se ataca ese.</p><p>El filtro con r = 4 tiene intensidad 10,125, justo a la izquierda del quiebre (12,75): limitado por memoria, con cota de <span class="math">10{,}125 \times 34{,}1 = 345</span> GFLOP/s, es decir, 167,96 MFLOP en <b>0,486 ms</b> con los cuatro núcleos. Medido: <b>160 ms</b>, 1,05 GFLOP/s, un hilo. El punto está a unas <b>300 veces</b> de su techo. El <i>roofline</i> no dice cómo cerrar esa brecha, pero dice dónde está. Unas 32 veces están en los dos techos de abajo: 8 por los vectores y 4 por los núcleos (<a href="05-hilos-y-openmp.html">capítulo 5</a>). Pero el compilador no vectoriza este bucle: primero, la suma de <code>float</code> en <code>suma</code> no se puede reordenar sin <code>-ffast-math</code>; después, el índice que sale de <code>limitar</code> no avanza de uno en uno (<a href="06-simd.html">capítulo 6</a>). Además, el bucle rinde unas 13 veces menos que el techo escalar de un núcleo, 13,6 GFLOP/s. Con r = 8, la cota sube a 1,377 ms (limitado por cómputo, intensidad 36,1), y el programa, en un hilo, a 642 ms.</p><p>La multiplicación de matrices ideal está lejos, a la derecha (170,7): limitada por cómputo si se reutilizan los datos. Medida: <code>ijk</code>, a 1,1 GFLOP/s, parece una intensidad de 0,03; <code>ikj</code> y los bloques suben hacia la derecha, y NumPy (la biblioteca de cálculo numérico de Python, que por dentro llama a OpenBLAS, una implementación de BLAS, <i>basic linear algebra subprograms</i>, las rutinas estándar de álgebra lineal: 183 GFLOP/s con 8 hilos y AVX2, el 42 % del pico) casi llega al techo. De la versión de libro a la biblioteca hay un factor de unas 165 veces.</p></div><div class="lab" id="03-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El <i>roofline</i> interactivo: ubica el filtro y la multiplicación de matrices, cambia el tamaño del bloque y mira moverse el punto</h3></div><p class="hint">Con el filtro, mueve el radio de 1 a 8 y mira cruzar el quiebre: r = 4 queda en la zona de memoria y r = 8 en la de cómputo, y el punto medido se queda en 1 GFLOP/s. Con la multiplicación por bloques, cambia b de 8 a 1024 y mira cómo la intensidad pasa de 2,0 a 170,7 FLOP/B. Cambia el techo de cómputo a «1 núcleo» y mira dónde queda ahora el quiebre.</p><style>
+[id="03-lab-2"] .m3b-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="03-lab-2"] .m3b-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="03-lab-2"] .m3b-svg .m{fill:var(--muted)}
+</style>
+<div class="opciones">
+  <label>Programa
+    <select id="m3b-prog">
+      <option value="filtro" selected>El filtro de desenfoque (1920 × 1080)</option>
+      <option value="mm">La multiplicación de matrices</option>
+    </select>
+  </label>
+  <label>Techo de cómputo
+    <select id="m3b-techo">
+      <option value="435.2" selected>4 núcleos con AVX2: 435,2 GFLOP/s</option>
+      <option value="108.8">1 núcleo con AVX2: 108,8 GFLOP/s</option>
+      <option value="13.6">1 núcleo sin vectores: 13,6 GFLOP/s</option>
+    </select>
+  </label>
+  <label id="m3b-l-ver">Versión
+    <select id="m3b-ver">
+      <option value="ijk">ijk (de libro)</option>
+      <option value="ikj">ikj (B por filas)</option>
+      <option value="bloques" selected>Por bloques</option>
+      <option value="numpy">NumPy (OpenBLAS, 8 hilos)</option>
+    </select>
+  </label>
+  <label id="m3b-l-n">n
+    <select id="m3b-n"><option value="1024" selected>1024</option><option value="2048">2048</option></select>
+  </label>
+  <label id="m3b-l-b">Bloque b
+    <select id="m3b-b"><option value="8">8</option><option value="16">16</option><option value="32">32</option><option value="64" selected>64</option><option value="128">128</option><option value="256">256</option><option value="1024">1024 (todo)</option></select>
+  </label>
+</div>
+<div class="ctls" id="m3b-c-r">
+  <div class="ctl"><label for="m3b-r">Radio del filtro r</label><output id="m3b-r-o"></output><input type="range" id="m3b-r" min="1" max="8" step="1" value="4"></div>
+</div>
+<svg class="m3b-svg" id="m3b-svg" viewBox="0 0 700 420" role="img" aria-label="Gráfica roofline del equipo de referencia en escalas logarítmicas, con la pendiente de memoria de 34,1 gigabytes por segundo, el techo de cómputo elegido y el punto del programa elegido en su intensidad aritmética"></svg>
+<div class="readout texto" id="m3b-out" aria-live="polite"></div>
+<p class="hint">El punto grande es el programa elegido en su intensidad aritmética ideal (leer y escribir cada dato una vez; con bloques, <code>n·b / (2·(2n + b))</code> FLOP/B respecto del nivel donde no caben los bloques). El punto vacío sobre la misma vertical es el rendimiento medido con un hilo en el equipo de referencia (Clang 20, <code>-O2</code>), cuando existe. Los puntos pequeños son las demás mediciones. La versión <code>ijk</code> se dibuja a 0,031 FLOP/B porque trae una línea de 64 bytes por cada 4 que usa.</p></div></section>
+<section><h2>La multiplicación de matrices por bloques: primera aceleración sin un solo hilo nuevo</h2><div class="prose"><p>Las mediciones del equipo de referencia, leídas con el modelo, son todas con un solo hilo, Clang 20, <code>-O2</code>, mejor de cinco corridas:</p><div class="tbl"><table><thead><tr><th>Versión (n = 1024)</th><th>GFLOP/s</th><th>Tiempo</th><th>Frente a <code>ijk</code></th></tr></thead><tbody><tr><td><code>ijk</code></td><td>1,1</td><td>1,93 s</td><td>1 ×</td></tr><tr><td><code>ikj</code> sin vectorizar</td><td>4,1</td><td>0,52 s</td><td>3,7 ×</td></tr><tr><td><code>ikj</code></td><td>21,9</td><td>0,098 s</td><td>20 ×</td></tr><tr><td>bloques, b = 32</td><td>14,3</td><td>0,150 s</td><td>13 ×</td></tr><tr><td>bloques, b = 64</td><td>17,6</td><td>0,122 s</td><td>16 ×</td></tr><tr><td>bloques, b = 128</td><td>17,2</td><td>0,125 s</td><td>16 ×</td></tr><tr><td>NumPy (OpenBLAS, 8 hilos)</td><td>183</td><td>0,012 s</td><td>166 ×</td></tr></tbody></table></div></div><figure class="fig fig-comparacion" id="03-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:760px" role="img" aria-label="Barras de rendimiento de la multiplicación de matrices en el equipo de referencia, en GFLOP/s, con un hilo salvo NumPy. Con n igual a 1024: ijk 1,1; ikj sin vectorizar 4,1; ikj 21,9; por bloques con b 32, 14,3; b 64, 17,6; b 128, 17,2; NumPy con 8 hilos, 183. Con n igual a 2048: ikj 7,8; por bloques con b 64, 13,8; NumPy 206. Con 1024 los bloques no le ganan a ikj; con 2048 sí." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s036-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s036-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s036-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s036-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s036-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s036-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">MULTIPLICACIÓN DE MATRICES: DE LA VERSIÓN DE LIBRO A LA BIBLIOTECA</text>
+<text x="20" y="66" class="t t-b" text-anchor="start">n = 1024</text>
+<text x="20" y="91" class="t t-s" text-anchor="start">ijk (de libro)</text>
+<rect x="180" y="76" width="3" height="20" rx="3" class="c-apl"/>
+<text x="191" y="91" class="t t-s t-b" text-anchor="start">1,1 GFLOP/s</text>
+<text x="20" y="119" class="t t-s" text-anchor="start">ikj sin vectorizar</text>
+<rect x="180" y="104" width="11.1456" height="20" rx="3" class="c-fis"/>
+<text x="199.146" y="119" class="t t-s t-b" text-anchor="start">4,1 GFLOP/s</text>
+<text x="20" y="147" class="t t-s" text-anchor="start">ikj</text>
+<rect x="180" y="132" width="59.534" height="20" rx="3" class="c-enl"/>
+<text x="247.534" y="147" class="t t-s t-b" text-anchor="start">21,9 GFLOP/s</text>
+<text x="20" y="175" class="t t-s" text-anchor="start">bloques, b = 32</text>
+<rect x="180" y="160" width="38.8738" height="20" rx="3" class="c-red"/>
+<text x="226.874" y="175" class="t t-s t-b" text-anchor="start">14,3 GFLOP/s</text>
+<text x="20" y="203" class="t t-s" text-anchor="start">bloques, b = 64</text>
+<rect x="180" y="188" width="47.8447" height="20" rx="3" class="c-red"/>
+<text x="235.845" y="203" class="t t-s t-b" text-anchor="start">17,6 GFLOP/s</text>
+<text x="20" y="231" class="t t-s" text-anchor="start">bloques, b = 128</text>
+<rect x="180" y="216" width="46.7573" height="20" rx="3" class="c-red"/>
+<text x="234.757" y="231" class="t t-s t-b" text-anchor="start">17,2 GFLOP/s</text>
+<text x="20" y="259" class="t t-s" text-anchor="start">NumPy (8 hilos)</text>
+<rect x="180" y="244" width="497.476" height="20" rx="3" class="c-tra"/>
+<text x="685.476" y="259" class="t t-s t-b" text-anchor="start">183,0 GFLOP/s</text>
+<text x="20" y="294" class="t t-b" text-anchor="start">n = 2048</text>
+<text x="20" y="319" class="t t-s" text-anchor="start">ikj</text>
+<rect x="180" y="304" width="21.2039" height="20" rx="3" class="c-enl"/>
+<text x="209.204" y="319" class="t t-s t-b" text-anchor="start">7,8 GFLOP/s</text>
+<text x="20" y="347" class="t t-s" text-anchor="start">bloques, b = 64</text>
+<rect x="180" y="332" width="37.5146" height="20" rx="3" class="c-red"/>
+<text x="225.515" y="347" class="t t-s t-b" text-anchor="start">13,8 GFLOP/s</text>
+<text x="20" y="375" class="t t-s" text-anchor="start">NumPy (8 hilos)</text>
+<rect x="180" y="360" width="560" height="20" rx="3" class="c-tra"/>
+<text x="748" y="375" class="t t-s t-b" text-anchor="start">206,0 GFLOP/s</text>
+<text x="20" y="456" class="t t-s t-m" text-anchor="start">Pico de un núcleo: 108,8; del chip: 435,2 GFLOP/s (FP32). Compilador Clang 20, -O2, mejor de 5.</text>
+</svg></div><figcaption><b>La multiplicación de matrices medida.</b> Barras horizontales de GFLOP/s en el equipo de referencia: arriba, con n = 1024; abajo, con n = 2048. Con 1024, <code>ikj</code> le gana a los bloques; con 2048, los bloques le ganan a <code>ikj</code>. NumPy usa 8 hilos y las demás, uno.</figcaption></figure><div class="prose"><p>Hay una sorpresa, y es la lección honesta del capítulo: <b>con n = 1024 los bloques no le ganan a <code>ikj</code></b>. 17,6 contra 21,9. Con n = 2048 sí: <code>ikj</code> baja a <b>7,8 GFLOP/s</b> y los bloques de 64 a <b>13,8</b>. El <i>roofline</i> lo explica.</p><ul><li>Con n = 1024, <code>B</code> ocupa 4 MiB, y la L3 es de 8 MiB. Las pasadas de <code>ikj</code> sobre <code>B</code> vienen de la L3, no de la RAM. A 21,9 GFLOP/s, con 0,5 FLOP/B de <code>B</code>, el núcleo consume 43,8 GB/s: supera la pendiente de la RAM (34,1), así que no puede venir solo de la RAM. En el dibujo, el punto de <code>ikj</code> queda <b>por encima</b> de la pendiente. La L3 ya hacía de bloque gigante. Que la tabla de arriba dé solo 19 GB/s para la L3 no contradice la cuenta: aquella es una lectura escalar de un hilo, y la L3 con vectores y precarga entrega más.</li><li>Con n = 2048, <code>B</code> ocupa 16 MiB y no cabe en la L3. Las pasadas vienen de la RAM: 7,8 GFLOP/s a 0,5 FLOP/B son 15,6 GB/s, y es justo lo que un solo núcleo logra sacarle a la RAM (16,6 GB/s medidos). <code>ikj</code> está pegada al techo de memoria de un núcleo, y no puede ir más rápido.</li><li>Los bloques de 64 mueven <span class="math">n^3/32</span> <code>float</code> en vez de <span class="math">n^3</span> y quedan limitados por la velocidad del propio bucle (13,8 a 17,6 GFLOP/s), no por la memoria. Por eso casi no cambian con <span class="math">n</span>.</li><li>Con n = 1024 los bloques <i>pierden</i> un poco por sus costos propios: bucles de <span class="math">b</span> vueltas y el bloque de <code>C</code> leído y escrito en cada paso de <code>kk</code>.</li></ul><p>El <i>tiling</i> paga <b>cuando los datos no caben</b>. Y no cabe casi siempre: las matrices del aprendizaje profundo son mucho mayores que 2048 × 2048. Esta es la primera aceleración del curso sin un solo hilo nuevo: de la <code>ijk</code> a la <code>ikj</code> hay un factor 20, y es solo el orden de los bucles. Falta mucho: <code>ikj</code> rinde el 20 % de un núcleo y el 5 % del chip. Lo demás lo traen los capítulos siguientes: los 4 núcleos (capítulo 5), los vectores (capítulo 6) y los bloques pequeños en registros (capítulo 10, en la GPU). Las bibliotecas de BLAS como OpenBLAS o BLIS (otra implementación abierta) hacen todo eso a la vez: bloques para la L2 y la L3, y dentro, un núcleo de cálculo de unos pocos registros escrito a mano.</p></div></section>
+<section><h2>Contadores de hardware y perfiladores</h2><div class="prose"><p>Todo lo anterior se razonó o se midió con un reloj. Los procesadores traen además <b>contadores de hardware</b> (<i>hardware performance counters</i>): registros que cuentan, sin costo, eventos como ciclos, instrucciones retiradas, aciertos y fallos de caché o predicciones de salto erradas. Son el odómetro del viaje: sirven para comprobar por qué un programa es lento y no solo cuánto.</p><p>Hay dos formas de usarlos. En el <b>conteo</b> (<i>counting</i>) se mira el total del programa: <code>perf stat</code> en Linux cuenta eventos y da razones como las instrucciones por ciclo (IPC, <i>instructions per cycle</i>) y la proporción de fallos. En el <b>muestreo</b> (<i>sampling</i>), el contador interrumpe cada cierto número de eventos y anota en qué línea ocurrió, y así se sabe qué bucle produce los fallos (<code>perf record</code> y <code>perf report</code> en Linux; Instruments en macOS; VTune y uProf en Windows).</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Cuenta los fallos de caché de la multiplicación de matrices en sus tres órdenes</h3></div><p>Vas a guardar un programa de C de unas 40 líneas con las tres versiones de la multiplicación y a contar los fallos de caché de cada una. Guárdalo como <code>matmul.c</code> y compílalo con GCC (<i>GNU Compiler Collection</i>) o Clang. Solo reserva memoria, hace cuentas y escribe una línea; no toca archivos (salvo la carpeta de resultados que crea VTune en Windows).</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;stdio.h&gt;</span>
+<span class="ln">#include &lt;stdlib.h&gt;</span>
+<span class="ln">#include &lt;string.h&gt;</span>
+<span class="ln">#include &lt;time.h&gt;</span>
+<span class="ln"></span>
+<span class="ln">static double ahora(void) { struct timespec t; timespec_get(&amp;t, TIME_UTC); return t.tv_sec + t.tv_nsec * 1e-9; }</span>
+<span class="ln"></span>
+<span class="ln">void matmul_ijk(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++) for (int j = 0; j &lt; n; j++) {</span>
+<span class="ln">        float s = 0; for (int k = 0; k &lt; n; k++) s += A[i*n+k] * B[k*n+j]; C[i*n+j] = s; }</span>
+<span class="ln">}</span>
+<span class="ln">void matmul_ikj(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    memset(C, 0, sizeof(float) * n * n);</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++) for (int k = 0; k &lt; n; k++) {</span>
+<span class="ln">        float a = A[i*n+k]; for (int j = 0; j &lt; n; j++) C[i*n+j] += a * B[k*n+j]; }</span>
+<span class="ln">}</span>
+<span class="ln">void matmul_bloques(int n, int b, const float *A, const float *B, float *C) {</span>
+<span class="ln">    memset(C, 0, sizeof(float) * n * n);</span>
+<span class="ln">    for (int ii = 0; ii &lt; n; ii += b) for (int kk = 0; kk &lt; n; kk += b) for (int jj = 0; jj &lt; n; jj += b)</span>
+<span class="ln">        for (int i = ii; i &lt; ii + b; i++) for (int k = kk; k &lt; kk + b; k++) {</span>
+<span class="ln">            float a = A[i*n+k]; for (int j = jj; j &lt; jj + b; j++) C[i*n+j] += a * B[k*n+j]; }</span>
+<span class="ln">}</span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    const char *v = argc &gt; 1 ? argv[1] : "ikj";</span>
+<span class="ln">    int n = argc &gt; 2 ? atoi(argv[2]) : 1024, b = argc &gt; 3 ? atoi(argv[3]) : 64;</span>
+<span class="ln">    float *A = malloc(sizeof(float) * n * n), *B = malloc(sizeof(float) * n * n), *C = malloc(sizeof(float) * n * n);</span>
+<span class="ln">    for (int i = 0; i &lt; n * n; i++) { A[i] = (float)(i % 7) - 3; B[i] = (float)(i % 5) - 2; }</span>
+<span class="ln">    double t0 = ahora();</span>
+<span class="ln">    if (!strcmp(v, "ijk")) matmul_ijk(n, A, B, C); else if (!strcmp(v, "bloques")) matmul_bloques(n, b, A, B, C); else matmul_ikj(n, A, B, C);</span>
+<span class="ln">    double t = ahora() - t0;</span>
+<span class="ln">    printf("%s n=%d: %.3f s, %.2f GFLOP/s\n", v, n, t, 2.0 * n * n * n / t * 1e-9);</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 33 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell, con GCC de MSYS2; con WSL usa los comandos de Linux)</p><div class="cmd-l"><code>gcc -O2 matmul.c -o matmul.exe</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\matmul.exe ijk 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\matmul.exe ikj 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\matmul.exe bloques 1024 64</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>vtune -collect memory-access -- .\matmul.exe ijk 1024</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>clang -O2 matmul.c -o matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./matmul ijk 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./matmul ikj 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./matmul bloques 1024 64</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>gcc -O2 matmul.c -o matmul</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>perf stat -e cache-misses,cache-references,instructions,cycles ./matmul ijk 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>perf stat -e cache-misses,cache-references,instructions,cycles ./matmul ikj 1024</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>perf stat -e cache-misses,cache-references,instructions,cycles ./matmul bloques 1024 64</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>En Linux, <code>perf stat</code> imprime el recuento de cada evento y la razón de <code>cache-misses</code> sobre <code>cache-references</code>. En una máquina virtual o en WSL (<i>Windows Subsystem for Linux</i>, Linux dentro de Windows) los contadores suelen estar desactivados (<code>&lt;not supported&gt;</code>): usa <code>valgrind --tool=cachegrind ./matmul ijk 256</code>, que simula la caché (con n = 256, porque va decenas de veces más lento).</span></li><li><span>En macOS, Instruments (viene con Xcode), con la plantilla «CPU Counters» (contadores del procesador, <i>central processing unit</i>) o «Time Profiler». En procesadores Apple los eventos de caché están limitados: la medida principal es el tiempo.</span></li><li><span>En Windows, Intel VTune (gratuito, dentro de oneAPI) con <code>memory-access</code>, o AMD uProf (gratuito). Sin ninguno, comparar los tiempos de las tres versiones ya cuenta la historia.</span></li></ol><p><b>Qué observar:</b> que <code>ijk</code> produce muchos más fallos de caché que <code>ikj</code> y que los bloques, con el mismo número de operaciones, y que el tiempo baja junto con los fallos. Las cifras del curso (21,9 GFLOP/s para <code>ikj</code>, por ejemplo) son con Clang 20 y <code>-O2</code>; con GCC pueden variar. Compara la razón <code>cache-misses / cache-references</code> y las instrucciones por ciclo (IPC): la versión con más fallos hace menos instrucciones por ciclo porque pasa los ciclos esperando. Prueba 2048 solo con <code>ikj</code> y <code>bloques</code> (<code>ijk</code> tarda muchísimo): en el equipo de referencia los bloques ganan.</p></div><div class="prose"><p>Un perfilador también da la intensidad aritmética de un programa real: se cuentan las operaciones de punto flotante y los bytes que cruzan la RAM, se divide, y el punto aparece sobre el <i>roofline</i>. Intel Advisor (gratuito) dibuja esa gráfica sola para un programa de CPU, y Nsight Compute lo hace para un <i>kernel</i> de GPU (capítulo 9).</p></div><div class="ml"><b>En la práctica</b><p><b>Dónde vive la idea.</b> Casi todo el cálculo numérico serio es <i>tiling</i> por dentro. Las bibliotecas de álgebra lineal densa (OpenBLAS, BLIS, MKL (<i>math kernel library</i>, de Intel) y cuBLAS, la versión de NVIDIA para GPU) parten la multiplicación en bloques para la L2 y la L3 y usan un micro-<i>kernel</i> en registros; NumPy y PyTorch las llaman. Compiladores como GCC (<code>-floop-block</code>) y LLVM (Polly) intentan hacer el <i>tiling</i> solos en bucles simples, con éxito parcial. Halide, un lenguaje para procesar imágenes, separa lo que se calcula de cómo se recorre (el <i>schedule</i>) para probar tamaños de bloque sin reescribir el filtro. El modelo <i>roofline</i> es hoy el dibujo estándar en los perfiladores de CPU (Intel Advisor) y de GPU (Nsight Compute) y en los informes de rendimiento de los superordenadores.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>La memoria impone un techo antes que los núcleos. Cada nivel de la jerarquía es más grande y más lento: un acceso a la RAM cuesta más de cien veces lo que una suma, y la <b>localidad temporal y espacial</b> hace que casi nunca se note. Recorrer una matriz por filas en vez de por columnas, o multiplicar con el orden <code>ikj</code> en vez de <code>ijk</code>, ahorra hasta 20 veces con los mismos datos y las mismas operaciones. Los <b>bloques</b> reordenan el cálculo para reutilizar cada dato <span class="math">b</span> veces mientras está en la caché, y pagan cuando los datos no caben (n = 2048 sí, n = 1024 casi no). La <b>intensidad aritmética</b> (<span class="math">\text{FLOP}/\text{byte}</span>) dice cuánto cómputo hay por cada byte que viaja, y el <b>roofline</b> dice que el rendimiento alcanzable es <span class="math">\min(P,\ I \times BW)</span>: en el equipo de referencia, 12,75 FLOP/B separan lo limitado por memoria de lo limitado por cómputo. El filtro (10,1) está en la zona de memoria; la multiplicación ideal (170,7), en la de cómputo.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>Un <code>float</code> mide 4 bytes y la línea de caché 64. Si un programa recorre un arreglo de <code>float</code> en orden, ¿qué fracción de los accesos falla en la L1 como máximo, y qué fracción si salta de 16 en 16 elementos?</summary><p>En orden, un fallo por cada 16 accesos (6,25 %): los otros 15 aciertan en la misma línea. Saltando de 16 en 16, cada acceso cae en otra línea: falla el 100 %.</p></details><details><summary>El filtro con r = 2 tiene ventana de 25 píxeles. ¿Cuál es su intensidad aritmética ideal y en qué lado del quiebre de 12,75 está?</summary><p>25 FLOP por 8 B: 3,125 FLOP/B. Está a la izquierda del quiebre: limitado por memoria, con cota de 3,125 × 34,1 ≈ 106,6 GFLOP/s.</p></details><details><summary>Con b = 32, ¿cuántos bytes ocupan los tres bloques de <code>float</code> de una multiplicación por bloques y en qué nivel de la caché del equipo de referencia caben?</summary><p>3 × 32 × 32 × 4 B = 12 KiB: caben en la L1 de 32 KiB.</p></details><details><summary>¿Por qué con n = 1024 los bloques no le ganan a <code>ikj</code> y con n = 2048 sí?</summary><p>Con 1024, <code>B</code> ocupa 4 MiB y cabe en la L3 de 8 MiB: <code>ikj</code> ya relee <code>B</code> desde una caché y el tráfico no es el cuello de botella. Con 2048, <code>B</code> ocupa 16 MiB, no cabe, y <code>ikj</code> queda limitada por el ancho de banda de la RAM de un núcleo (7,8 GFLOP/s a 0,5 FLOP/B son unos 15,6 GB/s), mientras los bloques mueven 32 veces menos datos.</p></details><details><summary>Un programa tiene 4 FLOP/B en el equipo de referencia. ¿Cuál es el máximo que puede rendir según el modelo y cuántas veces debería subir su intensidad para llegar al techo de cómputo?</summary><p>Máximo: 4 × 34,1 = 136,4 GFLOP/s (el 31 % del pico de 435,2). Debe subir a 12,75 FLOP/B: unas 3,2 veces.</p></details><details><summary>¿Por qué el punto de <code>ikj</code> con n = 1024 queda por encima de la pendiente de memoria del <i>roofline</i>?</summary><p>Porque la pendiente supone que los datos vienen de la RAM, y en ese caso vienen de las cachés: 21,9 GFLOP/s a 0,5 FLOP/B son 43,8 GB/s, más que los 34,1 GB/s del pico de la RAM.</p></details><details><summary>Con bloques de 64, ¿cuántas veces menos datos mueve la multiplicación hacia el nivel de abajo que <code>ikj</code>, y qué dice la cota de Hong y Kung (1981) sobre mejorarlo?</summary><p>32 veces menos (<span class="math">n^3/32</span> frente a <span class="math">n^3</span> <code>float</code>). Hong y Kung probaron que ninguna forma de multiplicar mueve menos que del orden de <span class="math">n^3/\sqrt{M}</span>: los bloques ya la alcanzan, salvo constantes.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué mide el programa STREAM y por qué sus cifras se usan como el ancho de banda de referencia del techo de memoria?<small>Pista: busca «STREAM benchmark McCalpin sustainable memory bandwidth».</small></li><li>¿Qué es el empaquetado (<i>packing</i>) de bloques en BLIS y GotoBLAS, y por qué copia los bloques a un arreglo contiguo antes de multiplicarlos?<small>Pista: busca «Goto van de Geijn anatomy of high-performance matrix multiplication packing».</small></li><li>¿Qué son los precargadores de hardware y de software (<code>__builtin_prefetch</code>), y cuándo ayudan o estorban?<small>Pista: busca «hardware prefetcher stride detection software prefetch».</small></li><li>¿Qué muestra Intel Advisor en su gráfica <i>roofline</i> y cómo se lee el punto de un bucle respecto de los techos de cada nivel de caché?<small>Pista: busca «Intel Advisor roofline chart cache-aware Ilic».</small></li><li>¿Qué es la TLB (<i>translation lookaside buffer</i>, la caché de traducciones de direcciones) y por qué las páginas grandes (<i>huge pages</i>) aceleran los recorridos de matrices enormes?<small>Pista: busca «TLB miss huge pages large array stride».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://www2.eecs.berkeley.edu/Pubs/TechRpts/2008/EECS-2008-134.pdf" target="_blank" rel="noopener">Williams, Waterman y Patterson, «Roofline: An Insightful Visual Performance Model for Floating-Point Programs and Multicore Architectures» (informe de Berkeley, 2008) <small>el origen del modelo (se publicó en <i>Communications of the ACM</i> en 2009), en inglés</small></a><a class="vid" href="https://akkadia.org/drepper/cpumemory.pdf" target="_blank" rel="noopener">Ulrich Drepper, «What Every Programmer Should Know About Memory» <small>la guía clásica de cachés, localidad y rendimiento, en inglés</small></a><a class="vid" href="https://man7.org/linux/man-pages/man1/perf-stat.1.html" target="_blank" rel="noopener">perf-stat(1), página del manual de Linux <small>los eventos y las opciones de <code>perf stat</code>, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Roofline_model" target="_blank" rel="noopener">Wikipedia, «Roofline model» <small>un resumen del modelo y de las herramientas que lo dibujan, en inglés</small></a><a class="vid" href="https://valgrind.org/docs/manual/cg-manual.html" target="_blank" rel="noopener">Documentación de Valgrind: Cachegrind <small>el simulador de caché que funciona sin contadores de hardware, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="03-lab-1"]');
+const $=id=>raiz.querySelector('#m3a-'+id);
+function nf(x,d){return Number(x).toLocaleString('es-ES',{minimumFractionDigits:d||0,maximumFractionDigits:d||0});}
+function crear(tam,vias){
+  const lineas=tam/64,sets=lineas/vias;
+  const tag=new Int32Array(lineas).fill(-1),edad=new Float64Array(lineas);let reloj=0;
+  return function(linea){
+    const s=linea&(sets-1),b=s*vias;reloj++;let lru=b,min=Infinity;
+    for(let w=b;w<b+vias;w++){
+      if(tag[w]===linea){edad[w]=reloj;return true;}
+      if(edad[w]<min){min=edad[w];lru=w;}
+    }
+    tag[lru]=linea;edad[lru]=reloj;return false;
+  };
+}
+const LAT=[0.3,3,10.5,61.5];
+function simular(prog,n,b,red){
+  const niv=red?[crear(4096,4),crear(32768,4),crear(262144,8)]:[crear(32768,8),crear(262144,4),crear(8388608,16)];
+  const hits=[0,0,0,0],base=[0,n*n*4,2*n*n*4];let total=0;
+  function acc(m,i){
+    const linea=(base[m]+i*4)>>6;total++;
+    for(let k=0;k<3;k++)if(niv[k](linea)){hits[k]++;return;}
+    hits[3]++;
+  }
+  const mn=Math.min;
+  if(prog==='filas'){for(let i=0;i<n;i++)for(let j=0;j<n;j++)acc(0,i*n+j);}
+  else if(prog==='columnas'){for(let j=0;j<n;j++)for(let i=0;i<n;i++)acc(0,i*n+j);}
+  else if(prog==='transp'){for(let i=0;i<n;i++)for(let j=0;j<n;j++){acc(0,i*n+j);acc(1,j*n+i);}}
+  else if(prog==='transpb'){for(let ii=0;ii<n;ii+=b)for(let jj=0;jj<n;jj+=b)for(let i=ii;i<mn(ii+b,n);i++)for(let j=jj;j<mn(jj+b,n);j++){acc(0,i*n+j);acc(1,j*n+i);}}
+  else if(prog==='ijk'){for(let i=0;i<n;i++)for(let j=0;j<n;j++){for(let k=0;k<n;k++){acc(0,i*n+k);acc(1,k*n+j);}acc(2,i*n+j);}}
+  else if(prog==='ikj'){for(let i=0;i<n;i++)for(let k=0;k<n;k++){acc(0,i*n+k);for(let j=0;j<n;j++){acc(1,k*n+j);acc(2,i*n+j);acc(2,i*n+j);}}}
+  else{for(let ii=0;ii<n;ii+=b)for(let kk=0;kk<n;kk+=b)for(let jj=0;jj<n;jj+=b)for(let i=ii;i<mn(ii+b,n);i++)for(let k=kk;k<mn(kk+b,n);k++){acc(0,i*n+k);for(let j=jj;j<mn(jj+b,n);j++){acc(1,k*n+j);acc(2,i*n+j);acc(2,i*n+j);}}}
+  let ns=0;for(let k=0;k<4;k++)ns+=hits[k]*LAT[k];
+  return {total,hits,ns};
+}
+const FAM={
+  suma:[['filas','Por filas (i, j)'],['columnas','Por columnas (j, i)']],
+  transp:[['transp','Ingenua'],['transpb','Por bloques']],
+  mm:[['ijk','ijk (de libro)'],['ikj','ikj (B por filas)'],['bloques','Por bloques']]
+};
+const COL=['--c-enl','--c-red','--c-fis','--c-apl'];
+let pend=0;
+function dibujar(){
+  const fam=$('fam').value,n=+$('n').value,b=+$('b').value,red=$('cache').value==='red';
+  const lista=FAM[fam];
+  $('b').disabled=fam==='suma';
+  $('out').innerHTML='<span>Simulando '+lista.length+' recorridos de una matriz de '+n+' × '+n+'…</span>';
+  const mi=++pend;
+  setTimeout(()=>{
+    if(mi!==pend)return;
+    const R=lista.map(([p,nom])=>Object.assign({p,nom},simular(p,n,b,red)));
+    const mejor=Math.min(...R.map(r=>r.ns));
+    const x0=190,x1=560,h=Math.max(150,50+R.length*54);
+    let s='<text x="'+x0+'" y="20" class="m" style="font-size:11px">porcentaje de los accesos según el nivel donde aciertan</text>';
+    R.forEach((r,i)=>{
+      const y=34+i*54;let x=x0;
+      s+='<text x="10" y="'+(y+16)+'" style="font-size:13px" font-weight="600">'+r.nom+(r.p==='bloques'||r.p==='transpb'?' b = '+b:'')+'</text><text x="10" y="'+(y+32)+'" class="m" style="font-size:11px">'+nf(r.total)+' accesos</text>';
+      r.hits.forEach((hh,k)=>{const w=(x1-x0)*hh/r.total;if(w>0.4){s+='<rect x="'+x+'" y="'+(y+2)+'" width="'+w+'" height="30" style="fill:var('+COL[k]+')"/>';if(w>34)s+='<text x="'+(x+w/2)+'" y="'+(y+22)+'" text-anchor="middle" class="cl" style="font-size:11px" font-weight="700">'+nf(100*hh/r.total,1)+' %</text>';x+=w;}});
+      s+='<text x="'+(x1+10)+'" y="'+(y+16)+'" style="font-size:13px" font-weight="700">'+nf(r.ns/1e6,2)+' ms</text><text x="'+(x1+10)+'" y="'+(y+32)+'" class="m" style="font-size:11px">'+(r.ns===mejor?'la más rápida':'× '+nf(r.ns/mejor,1))+'</text>';
+    });
+    $('svg').setAttribute('viewBox','0 0 700 '+h);$('svg').innerHTML=s;
+    const partes=R.map(r=>r.nom+': fallan en la L1 el '+nf(100*(1-r.hits[0]/r.total),1)+' % de los accesos y '+nf(r.hits[3])+' llegan a la RAM');
+    const peor=R.reduce((a,c)=>c.ns>a.ns?c:a,R[0]);
+    let m=partes.join('; ')+'. ';
+    m+=(peor.ns>mejor*1.05?'La más lenta es '+peor.nom+' y tarda '+nf(peor.ns/mejor,1)+' veces lo que la más rápida, con exactamente los mismos datos y las mismas operaciones. ':'Aquí no hay diferencia: los datos caben en la caché y el orden da igual. ')+
+       (fam==='suma'?'Los '+nf(R[0].hits[3])+' accesos a la RAM son los fallos obligatorios: una vez por línea.':'Prueba la caché reducida o una matriz mayor: cuanto menos caben los datos, más ayuda el orden y los bloques.');
+    $('out').innerHTML='<span>'+m+'</span>';
+  },15);
+}
+['fam','n','b','cache'].forEach(k=>$(k).addEventListener('change',dibujar));
+dibujar();
+})();
+</script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="03-lab-2"]');
+const $=id=>raiz.querySelector('#m3b-'+id);
+function nf(x,d){return Number(x).toLocaleString('es-ES',{minimumFractionDigits:d,maximumFractionDigits:d});}
+const BW=34.128,KNEE=12.75;
+const XMIN=0.01,XMAX=1000,YMIN=0.5,YMAX=1000,PX0=64,PX1=680,PY0=24,PY1=360;
+const lx=v=>Math.log10(v),X=v=>PX0+(PX1-PX0)*(lx(v)-lx(XMIN))/(lx(XMAX)-lx(XMIN)),Y=v=>PY1-(PY1-PY0)*(lx(v)-lx(YMIN))/(lx(YMAX)-lx(YMIN));
+// mediciones (equipo de referencia)
+const FILTRO={1:19.3,4:160,8:642}; // ms, un hilo
+const MM={ijk:{1024:1.1},ikj:{1024:21.9,2048:7.8},numpy:{1024:183,2048:206}};
+const BL={1024:{32:14.3,64:17.6,128:17.2},2048:{64:13.8}};
+function estado(){
+  const prog=$('prog').value,techo=+$('techo').value;
+  let I,med=null,nom,flop,medms=null;
+  if(prog==='filtro'){
+    const r=+$('r').value;I=Math.pow(2*r+1,2)/8;flop=Math.pow(2*r+1,2)*1920*1080;
+    nom='Filtro, r = '+r;
+    if(FILTRO[r]){medms=FILTRO[r];med=flop/(medms*1e6);}else{med=1.0;medms=flop/(med*1e6);}
+  }else{
+    const v=$('ver').value,n=+$('n').value,b=+$('b').value;flop=2*Math.pow(n,3);
+    if(v==='ijk'){I=1/32;nom='Matmul ijk, n = '+n;med=(MM.ijk[n]||null);}
+    else if(v==='ikj'){I=0.5;nom='Matmul ikj, n = '+n;med=MM.ikj[n];}
+    else if(v==='numpy'){I=n/6;nom='NumPy, n = '+n;med=MM.numpy[n];}
+    else{I=n*b/(2*(2*n+b));nom='Por bloques, n = '+n+', b = '+b;med=(BL[n]||{})[b]||null;}
+    if(med)medms=flop/(med*1e6);
+  }
+  return {prog,techo,I,med,medms,nom,flop};
+}
+function dibujar(){
+  const e=estado(),techo=e.techo;
+  $('l-ver').style.display=$('l-n').style.display=e.prog==='mm'?'':'none';
+  $('l-b').style.display=e.prog==='mm'&&$('ver').value==='bloques'?'':'none';
+  $('c-r').style.display=e.prog==='filtro'?'':'none';
+  $('r-o').textContent=$('r').value;
+  const cuota=Math.min(techo,e.I*BW),quiebre=techo/BW;
+  let s='';
+  [0.01,0.1,1,10,100,1000].forEach(d=>{s+='<line x1="'+X(d)+'" y1="'+PY0+'" x2="'+X(d)+'" y2="'+PY1+'" style="stroke:var(--line);stroke-width:1"/><text x="'+X(d)+'" y="'+(PY1+16)+'" text-anchor="middle" class="m" style="font-size:11px">'+nf(d,d<1?(d<0.1?2:1):0)+'</text>';});
+  [1,10,100,1000].forEach(d=>{s+='<line x1="'+PX0+'" y1="'+Y(d)+'" x2="'+PX1+'" y2="'+Y(d)+'" style="stroke:var(--line);stroke-width:1"/><text x="'+(PX0-6)+'" y="'+(Y(d)+4)+'" text-anchor="end" class="m" style="font-size:11px">'+d+'</text>';});
+  s+='<text x="'+PX1+'" y="'+(PY1+36)+'" text-anchor="end" class="m" style="font-size:11px">intensidad aritmética (FLOP/B)</text><text x="6" y="14" class="m" style="font-size:11px">GFLOP/s</text>';
+  const x0=YMIN/BW;
+  s+='<polyline points="'+X(x0)+','+Y(x0*BW)+' '+X(quiebre)+','+Y(techo)+' '+X(XMAX)+','+Y(techo)+'" style="fill:none;stroke:var(--c-enl);stroke-width:3"/>';
+  s+='<line x1="'+X(KNEE)+'" y1="'+PY0+'" x2="'+X(KNEE)+'" y2="'+PY1+'" style="stroke:var(--warm);stroke-width:1.2;stroke-dasharray:4 4"/><text x="'+(X(KNEE)+4)+'" y="'+(PY0+12)+'" style="font-size:11px;fill:var(--warm)">quiebre del chip: 12,75</text>';
+  s+='<text x="'+(X(0.03)+6)+'" y="'+(Y(0.03*BW)-24)+'" class="m" style="font-size:11px" transform="rotate(-30 '+(X(0.03)+6)+' '+(Y(0.03*BW)-24)+')">memoria: 34,1 GB/s</text>';
+  s+='<text x="'+(PX1-4)+'" y="'+(Y(techo)-6)+'" text-anchor="end" style="font-size:11px;fill:var(--c-enl)" font-weight="700">techo de cómputo: '+nf(techo,1)+'</text>';
+  // puntos de referencia
+  [[0.03125,1.1],[0.5,21.9],[0.5,7.8],[15.5,17.6],[15.8,13.8],[170.7,183],[10.125,1.05]].forEach(p=>{s+='<circle cx="'+X(p[0])+'" cy="'+Y(p[1])+'" r="3.5" style="fill:var(--muted);opacity:.55"/>';});
+  if(e.med)s+='<line x1="'+X(e.I)+'" y1="'+Y(cuota)+'" x2="'+X(e.I)+'" y2="'+Y(e.med)+'" style="stroke:var(--warm);stroke-width:1.4;stroke-dasharray:3 3"/><circle cx="'+X(e.I)+'" cy="'+Y(e.med)+'" r="7" style="fill:var(--card);stroke:var(--warm);stroke-width:2.5"/>';
+  s+='<circle cx="'+X(e.I)+'" cy="'+Y(cuota)+'" r="8" style="fill:var(--c-apl);stroke:var(--card);stroke-width:2"/>';
+  const lado=X(e.I)>380?'end':'start';
+  s+='<text x="'+(X(e.I)+(lado==='end'?-14:14))+'" y="'+(Y(cuota)-10)+'" text-anchor="'+lado+'" style="font-size:12px" font-weight="700">'+e.nom+'</text>';
+  $('svg').innerHTML=s;
+  const reg=e.I<techo/BW?'limitado por memoria':'limitado por cómputo';
+  const tcota=e.flop/(cuota*1e9)*1e3;
+  let m=e.nom+': intensidad '+nf(e.I,e.I<1?3:1)+' FLOP/B, a la '+(e.I<techo/BW?'izquierda':'derecha')+' del quiebre de este techo ('+nf(techo/BW,2)+'): '+reg+'. Cota del modelo: '+nf(cuota,1)+' GFLOP/s, es decir, no menos de '+nf(tcota,tcota<10?3:1)+' ms. ';
+  if(e.med){m+='Medido con un hilo en el equipo de referencia: '+nf(e.med,2)+' GFLOP/s en '+nf(e.medms,e.medms<10?1:0)+' ms, el '+nf(100*e.med/cuota,1)+' % de la cota ('+(e.med>cuota*1.02?'por encima de la cota de este techo: o los datos vienen de la caché y no de la RAM, o el programa usa más recursos que los de este techo (más núcleos o vectores)':'tiempo '+nf(e.medms/tcota,0)+' veces mayor que la cota')+').';}
+  else m+='No hay medición con estos parámetros: la cota es lo único que el modelo puede decir.';
+  $('out').innerHTML='<span>'+m+'</span>';
+}
+['prog','techo','ver','n','b','r'].forEach(k=>{$(k).addEventListener('input',dibujar);$(k).addEventListener('change',dibujar);});
+dibujar();
+})();
+</script>
+</body>
+</html>

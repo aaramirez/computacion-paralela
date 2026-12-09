@@ -1,0 +1,1555 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CUDA y WebGPU · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="cuda-y-webgpu">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 09 DE 12</span><h1>Programar la GPU: CUDA y WebGPU</h1><p class="lede">El capítulo anterior abrió la GPU por dentro: multiprocesadores, *warps* de 32 hilos y una jerarquía de memoria con su propia reglamentación. Este la programa. Escribe el filtro de desenfoque como un *kernel* que cada hilo ejecuta para un solo píxel, lo lanza sobre una malla de 8.160 bloques, mide lo que cuesta llevar la foto a la GPU y traerla de vuelta, y recorre las dos reglas de memoria que más cambian el tiempo: que los accesos vayan juntos y que los datos reutilizados vivan en la memoria compartida. El código va en CUDA y en WGSL, el lenguaje de WebGPU, que corre en el navegador.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>El modelo de programación: anfitrión, dispositivo y <i>kernel</i></h2><div class="analogia"><b>Imagínalo así</b><p>Una cocina industrial tiene 2.560 cocineros, todos capaces de hacer la misma receta a la vez, pero con su propia despensa. El gerente está en la oficina de al lado: anota pedidos y decide qué se cocina. Para que la cocina trabaje, el gerente tiene que llevar los ingredientes a la despensa de la cocina, entregar la receta y esperar a que terminen, y después recoger los platos. Por rápida que sea la cocina, cada viaje de ingredientes cuesta tiempo. La CPU (<i>Central Processing Unit</i>, procesador central) es el gerente; la GPU (<i>Graphics Processing Unit</i>, procesador gráfico), la cocina.</p></div><div class="prose"><p>En la programación de una GPU se distinguen dos mundos con memorias separadas. El <b>anfitrión</b> (<i>host</i>) es la CPU con su memoria RAM (<i>Random-Access Memory</i>), y ejecuta el programa principal. El <b>dispositivo</b> (<i>device</i>) es la GPU con su propia memoria, que en la T4 de referencia del curso (la GPU gratuita de Google Colab) es de 16 GB de GDDR6 (memoria gráfica de alta velocidad) a 320 GB/s. El programa del anfitrión reserva memoria en el dispositivo, copia los datos, <b>lanza</b> una función y recoge el resultado.</p><p>Esa función se llama <b><i>kernel</b></i> (núcleo, en el sentido de «lo que se ejecuta»; no tiene que ver con el núcleo del sistema operativo). Tiene una particularidad: <b>se escribe para un solo hilo</b>. El código describe lo que hace un hilo con un elemento, y el lanzamiento crea miles de copias, cada una con su identificador. Es el mismo paso de pensar que dio el capítulo 5 con <code>parallel for</code>, llevado a miles de hilos: nadie escribe el bucle sobre los píxeles; se escribe el cuerpo del bucle, y el hardware reparte las iteraciones.</p><p><b>CUDA</b> (<i>Compute Unified Device Architecture</i>) es la plataforma de NVIDIA para esto. La lanzó en 2007, y sigue siendo la forma más usada de programar GPU para cálculo. Un archivo <code>.cu</code> es C++ con unas pocas palabras clave más: <code>__global__</code> marca un <i>kernel</i> (se llama desde el anfitrión y corre en el dispositivo) y la sintaxis <code>&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;</code> lo lanza.</p></div><figure class="fig fig-flujo" id="09-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 540" style="min-width:700px" role="img" aria-label="Diagrama de secuencia entre el anfitrión (CPU), la memoria de la GPU y la GPU al lanzar el kernel desenfocar. Paso 1: cudaMalloc reserva dos buffers. Paso 2: cudaMemcpy copia la foto de 8,29 MB a la GPU por PCIe en unos 0,66 ms. Paso 3: el lanzamiento con la malla de 120 por 68 bloques vuelve de inmediato al anfitrión. Paso 4: la GPU lee la foto y escribe el resultado; la cota del modelo en la T4 es 0,05 ms. Paso 5: cudaMemcpy trae el resultado y espera al kernel, otros 0,66 ms. Paso 6: cudaFree." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d1-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d1-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d1-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d1-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d1-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">LA VIDA DE UN KERNEL: ANFITRIÓN, MEMORIA DE LA GPU Y GPU</text>
+<rect x="25" y="40" width="170" height="44" rx="8" class="c-tra"/>
+<text x="110" y="60" class="t t-b" text-anchor="middle">Anfitrión</text>
+<text x="110" y="76" class="t t-s t-m" text-anchor="middle">CPU y su RAM</text>
+<path d="M110 84L110 500" class="vida"/>
+<rect x="275" y="40" width="170" height="44" rx="8" class="c-fis"/>
+<text x="360" y="60" class="t t-b" text-anchor="middle">Memoria de la GPU</text>
+<text x="360" y="76" class="t t-s t-m" text-anchor="middle">GDDR6, 16 GB en la T4</text>
+<path d="M360 84L360 500" class="vida"/>
+<rect x="525" y="40" width="170" height="44" rx="8" class="c-enl"/>
+<text x="610" y="60" class="t t-b" text-anchor="middle">GPU</text>
+<text x="610" y="76" class="t t-s t-m" text-anchor="middle">40 SM con sus hilos</text>
+<path d="M610 84L610 500" class="vida"/>
+<path d="M110 118L358 118" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d1-tra)"/>
+<text x="235" y="111" class="t t-s t-b" text-anchor="middle">① cudaMalloc ×2: ent y sal</text>
+<path d="M110 168L358 168" class="ln s-red" style="stroke-width:3" marker-end="url(#a09d1-red)"/>
+<text x="235" y="161" class="t t-s t-b" text-anchor="middle">② cudaMemcpy a la GPU</text>
+<text x="235" y="182" class="t t-s t-m" text-anchor="middle">8,29 MB por PCIe: ≈ 0,66 ms</text>
+<path d="M110 232L608 232" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d1-tra)"/>
+<text x="360" y="210" class="t t-s t-b t-mono" text-anchor="middle">③ desenfocar&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(...)</text>
+<text x="360" y="225" class="t t-s t-m" text-anchor="middle">vuelve de inmediato: el lanzamiento es asíncrono</text>
+<path d="M610 292L362 292" class="ln s-enl" style="stroke-width:2" marker-end="url(#a09d1-enl)"/>
+<text x="485" y="285" class="t t-s t-b" text-anchor="middle">④ lee ent, escribe sal</text>
+<rect x="525" y="302" width="170" height="40" rx="4" class="caja"/>
+<text x="610" y="320" class="t t-s" text-anchor="middle">8.160 bloques en los SM</text>
+<text x="610" y="335" class="t t-s t-m" text-anchor="middle">cota T4: 0,05 ms</text>
+<rect x="25" y="302" width="170" height="40" rx="4" class="caja"/>
+<text x="110" y="320" class="t t-s t-m" text-anchor="middle">el anfitrión sigue:</text>
+<text x="110" y="335" class="t t-s t-m" text-anchor="middle">puede hacer otro trabajo</text>
+<path d="M360 392L112 392" class="ln s-red" style="stroke-width:3" marker-end="url(#a09d1-red)"/>
+<text x="235" y="385" class="t t-s t-b" text-anchor="middle">⑤ cudaMemcpy de vuelta</text>
+<text x="235" y="406" class="t t-s t-m" text-anchor="middle">espera al kernel y copia: ≈ 0,66 ms</text>
+<path d="M110 456L358 456" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d1-tra)"/>
+<text x="235" y="449" class="t t-s t-b" text-anchor="middle">⑥ cudaFree ×2</text>
+<rect x="720" y="140" width="130" height="44" rx="4" class="c-red"/>
+<text x="785" y="160" class="t t-s t-b" text-anchor="middle">copiar ida</text>
+<text x="785" y="176" class="t t-s t-mono" text-anchor="middle">0,66 ms</text>
+<rect x="720" y="270" width="130" height="44" rx="4" class="c-enl"/>
+<text x="785" y="290" class="t t-s t-b" text-anchor="middle">calcular</text>
+<text x="785" y="306" class="t t-s t-mono" text-anchor="middle">≥ 0,05 ms</text>
+<rect x="720" y="364" width="130" height="44" rx="4" class="c-red"/>
+<text x="785" y="384" class="t t-s t-b" text-anchor="middle">copiar vuelta</text>
+<text x="785" y="400" class="t t-s t-mono" text-anchor="middle">0,66 ms</text>
+<text x="20" y="524" class="t t-s t-m">Los tiempos de copia son del modelo (12,5 GB/s de la práctica en PCIe 3.0 x16); el de cálculo es la cota del roofline, un piso: el kernel real tarda más.</text>
+</svg></div><figcaption><b>La vida de un <i>kernel</i>.</b> Tres participantes: el anfitrión (CPU y su RAM), la memoria de la GPU y la GPU con sus multiprocesadores. ① <code>cudaMalloc</code> reserva en la GPU el espacio de la foto de entrada y de salida. ② <code>cudaMemcpy</code> copia la foto, 8,29 MB, por el bus PCIe (<i>PCI Express</i>, el bus que une la CPU con la GPU): unos 0,66 ms a 12,5 GB/s. ③ El lanzamiento <code>desenfocar&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;</code> vuelve al anfitrión de inmediato, porque es asíncrono. ④ La GPU lee la entrada y escribe la salida; la cota del modelo en la T4 es de 0,05 ms. ⑤ El segundo <code>cudaMemcpy</code> espera a que el <i>kernel</i> termine y trae el resultado, otros 0,66 ms. ⑥ <code>cudaFree</code> libera. A la derecha, el tiempo de cada fase.</figcaption></figure><div class="prose"><p>Hay un detalle del paso ③ que explica muchos errores de medición: el lanzamiento no espera. El anfitrión sigue con la siguiente línea mientras la GPU trabaja, y por eso medir con el reloj de la CPU justo después del lanzamiento mide casi nada. La copia del paso ⑤ sí espera, porque necesita el resultado. Para medir bien se usan <b>eventos</b> (<code>cudaEvent_t</code>), que son marcas puestas en la cola de la GPU, o se sincroniza con <code>cudaDeviceSynchronize()</code> antes de leer el reloj.</p></div></section>
+<section><h2>Malla, bloques e hilos: cómo cada hilo sabe qué dato le toca</h2><div class="analogia"><b>Imagínalo así</b><p>Para retocar una foto enorme se corta en baldosas cuadradas de 16 × 16 píxeles. A cada baldosa se asigna una cuadrilla de 256 trabajadores, uno por píxel. Cada trabajador sabe dos cosas: el número de su baldosa y su lugar dentro de ella. Con esos dos datos calcula, sin preguntar a nadie, qué píxel de la foto le toca. Las cuadrillas no se hablan entre sí; los trabajadores de una misma cuadrilla sí pueden coordinarse.</p></div><div class="prose"><p>La baldosa es el <b>bloque</b> (<i>block</i>), la foto cubierta de baldosas es la <b>malla</b> (<i>grid</i>), y cada trabajador es un <b>hilo</b> (<i>thread</i>). Los tres son de una, dos o tres dimensiones; para una imagen usamos dos. Cada hilo dispone de variables predefinidas:</p><ul><li><code>threadIdx.x</code>, <code>threadIdx.y</code>: su posición dentro del bloque.</li><li><code>blockIdx.x</code>, <code>blockIdx.y</code>: la posición de su bloque en la malla.</li><li><code>blockDim.x</code>, <code>blockDim.y</code>: el tamaño del bloque, en hilos.</li></ul><p>El filtro de desenfoque del curso, la misma función <code>desenfocar</code> de C del capítulo 1, queda así como <i>kernel</i>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">__global__ void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    int x = blockIdx.x * blockDim.x + threadIdx.x;   // columna del píxel de este hilo</span>
+<span class="ln">    int y = blockIdx.y * blockDim.y + threadIdx.y;   // fila del píxel de este hilo</span>
+<span class="ln">    if (x &gt;= ancho || y &gt;= alto) return;             // los hilos sobrantes del borde no hacen nada</span>
+<span class="ln">    float suma = 0.0f;</span>
+<span class="ln">    for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">        int yy = min(max(y + dy, 0), alto - 1);      // en el borde se repite el píxel del borde</span>
+<span class="ln">        for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">            int xx = min(max(x + dx, 0), ancho - 1);</span>
+<span class="ln">            suma += ent[yy * ancho + xx];</span>
+<span class="ln">        }</span>
+<span class="ln">    }</span>
+<span class="ln">    sal[y * ancho + x] = suma / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Desaparecieron los dos bucles externos sobre <code>y</code> y sobre <code>x</code>: los reemplaza el par de índices que calcula cada hilo. El lanzamiento decide cuántos hilos hay:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">dim3 bloque(16, 16);                                          // 256 hilos por bloque</span>
+<span class="ln">dim3 malla((ancho + 15) / 16, (alto + 15) / 16);              // 120 x 68 bloques</span>
+<span class="ln">desenfocar&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(d_ent, d_sal, ancho, alto, 4);</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La foto de 1.920 × 1.080 píxeles necesita 120 bloques a lo ancho (1.920 / 16 = 120 exacto) y 68 a lo alto: 1.080 / 16 es 67,5, y se redondea hacia arriba. Son 8.160 bloques y 2.088.960 hilos, 15.360 más que píxeles. Esos sobrantes son los de las últimas ocho filas del último renglón de bloques, y el <code>if</code> del comienzo los manda a casa. Es el patrón de todo <i>kernel</i>: <b>lanzar de más y recortar con un <code>if</code></b>.</p></div><figure class="fig fig-esquema" id="09-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:740px" role="img" aria-label="Esquema de la malla de hilos del filtro. La foto de 1920 por 1080 píxeles se cubre con una malla de 120 por 68 bloques de 16 por 16 hilos: 8.160 bloques y 2.088.960 hilos, de los cuales 15.360 sobran en el borde inferior y salen por el if. Cada hilo calcula x = blockIdx.x por blockDim.x más threadIdx.x. Ejemplo: el bloque (3, 1) y el hilo (5, 2) atienden el píxel (53, 18), el elemento 34.613 de la foto." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d2-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d2-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d2-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">LA MALLA DEL FILTRO: 120 × 68 BLOQUES DE 16 × 16 HILOS</text>
+<rect x="30" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="50.5" y="84" class="t t-xs t-mono" text-anchor="middle">(0,0)</text>
+<rect x="74" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="94.5" y="84" class="t t-xs t-mono" text-anchor="middle">(1,0)</text>
+<rect x="118" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="138.5" y="84" class="t t-xs t-mono" text-anchor="middle">(2,0)</text>
+<rect x="162" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="182.5" y="84" class="t t-xs t-mono" text-anchor="middle">(3,0)</text>
+<rect x="206" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="226.5" y="84" class="t t-xs t-mono" text-anchor="middle">(4,0)</text>
+<rect x="250" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="270.5" y="84" class="t t-xs t-mono" text-anchor="middle">(5,0)</text>
+<rect x="294" y="60" width="41" height="41" rx="3" class="caja"/>
+<text x="314.5" y="84" class="t t-xs t-mono" text-anchor="middle">(6,0)</text>
+<rect x="30" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="50.5" y="128" class="t t-xs t-mono" text-anchor="middle">(0,1)</text>
+<rect x="74" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="94.5" y="128" class="t t-xs t-mono" text-anchor="middle">(1,1)</text>
+<rect x="118" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="138.5" y="128" class="t t-xs t-mono" text-anchor="middle">(2,1)</text>
+<rect x="162" y="104" width="41" height="41" rx="3" class="c-enl"/>
+<text x="182.5" y="128" class="t t-xs t-mono" text-anchor="middle">(3,1)</text>
+<rect x="206" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="226.5" y="128" class="t t-xs t-mono" text-anchor="middle">(4,1)</text>
+<rect x="250" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="270.5" y="128" class="t t-xs t-mono" text-anchor="middle">(5,1)</text>
+<rect x="294" y="104" width="41" height="41" rx="3" class="caja"/>
+<text x="314.5" y="128" class="t t-xs t-mono" text-anchor="middle">(6,1)</text>
+<rect x="30" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="50.5" y="172" class="t t-xs t-mono" text-anchor="middle">(0,2)</text>
+<rect x="74" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="94.5" y="172" class="t t-xs t-mono" text-anchor="middle">(1,2)</text>
+<rect x="118" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="138.5" y="172" class="t t-xs t-mono" text-anchor="middle">(2,2)</text>
+<rect x="162" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="182.5" y="172" class="t t-xs t-mono" text-anchor="middle">(3,2)</text>
+<rect x="206" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="226.5" y="172" class="t t-xs t-mono" text-anchor="middle">(4,2)</text>
+<rect x="250" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="270.5" y="172" class="t t-xs t-mono" text-anchor="middle">(5,2)</text>
+<rect x="294" y="148" width="41" height="41" rx="3" class="caja"/>
+<text x="314.5" y="172" class="t t-xs t-mono" text-anchor="middle">(6,2)</text>
+<rect x="30" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="50.5" y="216" class="t t-xs t-mono" text-anchor="middle">(0,3)</text>
+<rect x="74" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="94.5" y="216" class="t t-xs t-mono" text-anchor="middle">(1,3)</text>
+<rect x="118" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="138.5" y="216" class="t t-xs t-mono" text-anchor="middle">(2,3)</text>
+<rect x="162" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="182.5" y="216" class="t t-xs t-mono" text-anchor="middle">(3,3)</text>
+<rect x="206" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="226.5" y="216" class="t t-xs t-mono" text-anchor="middle">(4,3)</text>
+<rect x="250" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="270.5" y="216" class="t t-xs t-mono" text-anchor="middle">(5,3)</text>
+<rect x="294" y="192" width="41" height="41" rx="3" class="caja"/>
+<text x="314.5" y="216" class="t t-xs t-mono" text-anchor="middle">(6,3)</text>
+<rect x="30" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="50.5" y="260" class="t t-xs t-mono" text-anchor="middle">(0,4)</text>
+<rect x="74" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="94.5" y="260" class="t t-xs t-mono" text-anchor="middle">(1,4)</text>
+<rect x="118" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="138.5" y="260" class="t t-xs t-mono" text-anchor="middle">(2,4)</text>
+<rect x="162" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="182.5" y="260" class="t t-xs t-mono" text-anchor="middle">(3,4)</text>
+<rect x="206" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="226.5" y="260" class="t t-xs t-mono" text-anchor="middle">(4,4)</text>
+<rect x="250" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="270.5" y="260" class="t t-xs t-mono" text-anchor="middle">(5,4)</text>
+<rect x="294" y="236" width="41" height="41" rx="3" class="caja"/>
+<text x="314.5" y="260" class="t t-xs t-mono" text-anchor="middle">(6,4)</text>
+<text x="344" y="148" class="t t-b">…</text>
+<text x="118" y="294" class="t t-b">…</text>
+<text x="30" y="316" class="t t-s t-b">Malla (grid): 120 × 68 bloques = 8.160</text>
+<text x="30" y="332" class="t t-s t-m">gridDim = (120, 68); cada casilla es un bloque</text>
+<path d="M203 104L400 66" class="ln ln-d"/>
+<path d="M203 145L400 296" class="ln ln-d"/>
+<rect x="410" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="66" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="80" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="94" width="13" height="13" rx="1" class="c-apl"/>
+<rect x="494" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="94" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="108" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="122" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="136" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="150" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="164" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="178" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="192" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="206" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="220" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="234" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="248" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="262" width="13" height="13" rx="1" class="caja"/>
+<rect x="410" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="424" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="438" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="452" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="466" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="480" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="494" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="508" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="522" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="536" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="550" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="564" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="578" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="592" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="606" y="276" width="13" height="13" rx="1" class="caja"/>
+<rect x="620" y="276" width="13" height="13" rx="1" class="caja"/>
+<text x="410" y="308" class="t t-s t-b">Bloque (3, 1): 16 × 16 = 256 hilos</text>
+<text x="410" y="324" class="t t-s t-m">blockDim = (16, 16): 8 warps de 32 hilos</text>
+<text x="650" y="74" class="t t-b">Cada hilo calcula su píxel</text>
+<text x="650" y="98" class="t t-s t-mono">x = blockIdx.x · 16 + threadIdx.x</text>
+<text x="650" y="116" class="t t-s t-mono">y = blockIdx.y · 16 + threadIdx.y</text>
+<text x="650" y="146" class="t t-s t-b">Hilo (5, 2) del bloque (3, 1):</text>
+<text x="650" y="164" class="t t-s t-mono">x = 3 · 16 + 5 = 53</text>
+<text x="650" y="182" class="t t-s t-mono">y = 1 · 16 + 2 = 18</text>
+<text x="650" y="200" class="t t-s t-mono">elemento = 18 · 1.920 + 53</text>
+<text x="650" y="218" class="t t-s t-mono">         = 34.613</text>
+<rect x="642" y="244" width="250" height="96" rx="6" class="c-apl"/>
+<text x="767" y="266" class="t t-s t-b k-apl" text-anchor="middle">El borde sobra</text>
+<text x="767" y="284" class="t t-s" text-anchor="middle">1.080 / 16 = 67,5 → 68 filas</text>
+<text x="767" y="300" class="t t-s" text-anchor="middle">de bloques: 8 filas de píxeles</text>
+<text x="767" y="316" class="t t-s" text-anchor="middle">no existen: 15.360 hilos</text>
+<text x="767" y="332" class="t t-s t-mono" text-anchor="middle">salen por el if (x≥ancho||y≥alto)</text>
+<text x="20" y="450" class="t t-s t-m">Total lanzado: 8.160 × 256 = 2.088.960 hilos, para 2.073.600 píxeles. Los bloques no se comunican entre sí; los hilos de un bloque sí (capítulo 9, secciones 4 y 5).</text>
+</svg></div><figcaption><b>La malla del filtro.</b> A la izquierda, la malla de 120 × 68 bloques; se dibujan 7 × 5 y el bloque (3, 1) está marcado. En el centro, ese bloque ampliado: 16 × 16 = 256 hilos, 8 <i>warps</i> de 32, con el hilo (5, 2) marcado. A la derecha, las cuentas: el hilo (5, 2) del bloque (3, 1) calcula x = 3 · 16 + 5 = 53 e y = 1 · 16 + 2 = 18, el elemento 18 · 1.920 + 53 = 34.613 de la foto. Abajo a la derecha, el borde: 8 filas de hilos sobrantes que salen por el <code>if</code>.</figcaption></figure><div class="prose"><p>¿Por qué bloques de 16 × 16 y no de 1 × 1 o de 40 × 40? Hay reglas de hardware. Un bloque tiene como máximo 1.024 hilos y siempre se ejecuta entero en un solo multiprocesador (SM, <i>Streaming Multiprocessor</i>), donde sus hilos se reparten en <i>warps</i> de 32. Por eso el tamaño del bloque debería ser múltiplo de 32 (uno de 20 hilos desperdicia 12 carriles de su <i>warp</i>, como vio el capítulo 8), y 256 es una elección corriente: ocho <i>warps</i> por bloque dan al SM con qué esconder la latencia. Los bloques son <b>independientes</b>: pueden ejecutarse en cualquier orden y en cualquier SM, y ninguno puede esperar a otro. Esa independencia es lo que permite que la misma malla de 8.160 bloques corra en una GPU de 40 SM y en una de 100, sin cambiar una línea.</p></div></section>
+<section><h2>Copiar datos a la GPU: el costo que se olvida</h2><div class="analogia"><b>Imagínalo así</b><p>Un camión de reparto lleva los ingredientes a la despensa de la cocina industrial. La cocina es velocísima, pero el camión pasa por una calle de un solo carril. Si el pedido es una sola receta de 5 segundos, el viaje de ida y vuelta dura más que la cocción. La cocina rinde cuando el mismo cargamento sirve para cocinar mucho.</p></div><div class="prose"><p>La GPU y la CPU no comparten memoria: los datos viajan por el bus <b>PCIe</b>. La T4 usa PCIe 3.0 con 16 carriles: unos 16 GB/s por sentido en teoría y de 12 a 13 GB/s en la práctica, que se escribe con 12,5. Compárese con los 320 GB/s de la memoria de la propia GPU: <b>la memoria local es 25 veces más rápida que el camino hacia ella</b>.</p><p>Para el filtro de la foto, subir 8,29 MB (1.920 × 1.080 píxeles de 4 bytes) toma unos 0,66 ms, y traer el resultado, otros 0,66. El <i>kernel</i> hace 168 MFLOP (millones de operaciones de punto flotante, <i>floating-point operations</i>, FLOP) y mueve 16,6 MB dentro de la GPU, y el modelo <i>roofline</i> del capítulo 3 le pone un piso de 0,05 ms: la memoria de 320 GB/s limita (la intensidad del filtro con r = 4 es de 10,1 FLOP/B, por debajo del quiebre de 25,3 de la T4). Las copias son unos 1,3 ms y el cálculo, 0,05: <b>la copia es el 96 % del tiempo</b>.</p></div><figure class="fig fig-comparacion" id="09-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 330" style="min-width:700px" role="img" aria-label="Barras de tiempo del filtro con r = 4 en la GPU de referencia, un modelo. Con las copias: subir la foto 0,66 ms, calcular 0,05 ms y traer el resultado 0,66 ms, en total 1,38 ms, de los cuales el cálculo es el 3,8 %. Con la foto ya en la GPU: 0,05 ms. En la CPU con 4 núcleos la cota de memoria es 0,486 ms." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d3-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d3-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">EL FILTRO EN LA T4: LA COPIA DOMINA (MODELO, r = 4)</text>
+<text x="20" y="74" class="t t-s t-b">Con copias (lo que hace el programa)</text>
+<rect x="270" y="56" width="234.455" height="28" rx="2" class="c-red"/>
+<text x="387.228" y="75" class="t t-s t-b" text-anchor="middle">subir 0,66</text>
+<rect x="504.455" y="56" width="18.3168" height="28" rx="2" class="c-enl"/>
+<rect x="522.772" y="56" width="234.455" height="28" rx="2" class="c-red"/>
+<text x="639.999" y="75" class="t t-s t-b" text-anchor="middle">traer 0,66</text>
+<text x="765.227" y="75" class="t t-s t-b">1,38 ms</text>
+<text x="20" y="130" class="t t-s t-b">Foto ya en la GPU (solo calcular)</text>
+<rect x="270" y="112" width="18.3168" height="28" rx="2" class="c-enl"/>
+<text x="296.317" y="131" class="t t-s t-b">0,05 ms</text>
+<text x="20" y="186" class="t t-s t-b">CPU, 4 núcleos (cota de memoria)</text>
+<rect x="270" y="168" width="171.72" height="28" rx="2" class="c-tra"/>
+<text x="355.86" y="187" class="t t-s t-b" text-anchor="middle">calcular 0,49</text>
+<text x="449.72" y="187" class="t t-s t-b">0,49 ms</text>
+<path d="M270 214L270 220" class="ln"/>
+<text x="270" y="234" class="t t-xs t-m" text-anchor="middle">0,0 ms</text>
+<path d="M446.667 214L446.667 220" class="ln"/>
+<text x="446.667" y="234" class="t t-xs t-m" text-anchor="middle">0,5 ms</text>
+<path d="M623.333 214L623.333 220" class="ln"/>
+<text x="623.333" y="234" class="t t-xs t-m" text-anchor="middle">1,0 ms</text>
+<path d="M800 214L800 220" class="ln"/>
+<text x="800" y="234" class="t t-xs t-m" text-anchor="middle">1,5 ms</text>
+<path d="M270 214L800 214" class="ln"/>
+<text x="20" y="268" class="t t-s">El cálculo en la GPU es el 3,8 % del total; la copia por PCIe (12,5 GB/s), el 96,2 %.</text>
+<text x="20" y="286" class="t t-s">Aunque el kernel real tardara 10 veces la cota (0,52 ms), la copia seguiría siendo el 72 % del tiempo.</text>
+<text x="20" y="308" class="t t-s t-m">La cota de cálculo es un piso del roofline (320 GB/s); los 12,5 GB/s de PCIe, el valor de la práctica. Son estimaciones del modelo, no mediciones.</text>
+</svg></div><figcaption><b>El tiempo del filtro en la T4 (modelo, r = 4).</b> Tres barras a la misma escala. Arriba, con copias: subir la foto 0,66 ms, calcular 0,05 ms y traer el resultado 0,66 ms; total 1,38 ms, y el cálculo es el 3,8 %. En el medio, con la foto ya en la GPU, solo el cálculo: 0,05 ms. Abajo, la CPU con 4 núcleos, cuya cota de memoria es 0,49 ms. Al pie, la cuenta de que aun si el <i>kernel</i> real tardara diez veces la cota, la copia seguiría siendo el 72 %.</figcaption></figure><div class="prose"><p>Esto cambia la manera de decidir si una tarea merece la GPU. Para que el cálculo domine, hay que hacer mucho trabajo por cada byte que cruza el bus. La cuenta es corta: el pico de la T4 es de 8,1 TFLOP/s (billones de FLOP por segundo) y el bus entrega 12,5 GB/s, así que hacen falta <b>8,1·10¹² / 12,5·10⁹ ≈ 650 FLOP por cada byte copiado</b> para que el cálculo dure lo mismo que la copia. El filtro con r = 4 tiene unos 10; la multiplicación de matrices, n/6 FLOP por byte (170 con n = 1.024). Con n = 1.024 el cálculo toma 0,27 ms al pico y copiar las tres matrices (12 MiB) toma 1,0 ms; igualan alrededor de n ≈ 3.900.</p><p>Las armas del programador contra la copia son:</p><ul><li><b>Dejar los datos en la GPU.</b> Si hay varias etapas, se encadenan <i>kernels</i> sin volver al anfitrión entre una y otra. Es lo que hacen PyTorch y los demás: los tensores viven en la GPU y solo salen los resultados finales.</li><li><b>Solapar copia y cálculo.</b> Con <b>flujos</b> (<i>streams</i>) y memoria del anfitrión <b>fijada</b> (<i>pinned</i>), la GPU puede copiar un trozo mientras calcula otro. Para la foto, partida en franjas, el tiempo se acerca al del paso más lento en vez de a la suma.</li><li><b>Memoria unificada</b> (<code>cudaMallocManaged</code>), donde el sistema mueve las páginas por demanda: más cómoda, y no más rápida; el viaje sigue ocurriendo.</li><li><b>GPU integradas</b>, como la de muchos portátiles, que comparten la RAM con la CPU y no pagan PCIe. Es por lo que los laboratorios de este capítulo, que miden con WebGPU en tu equipo, pueden dar copias muy cortas.</li></ul></div></section>
+<section><h2>Acceso coalescido a la memoria global</h2><div class="analogia"><b>Imagínalo así</b><p>Un autobús de 32 plazas sale a recoger a 32 pasajeros. Si todos esperan en la misma parada, un solo viaje basta. Si cada uno vive en una calle distinta, el autobús da 32 viajes para llevar la misma gente. La memoria global trae los datos de a bloques, y lo que importa es cuántos bloques hay que traer para servir a los 32 hilos de un <i>warp</i>.</p></div><div class="prose"><p>Cuando un <i>warp</i> ejecuta una lectura, el hardware mira las 32 direcciones que piden sus hilos y las agrupa en <b>transacciones</b>. En las GPU de NVIDIA actuales, la memoria global se mueve en <b>sectores de 32 bytes</b>, y la caché L1 los agrupa en líneas de 128 bytes. Si los 32 hilos piden 32 <code>float</code> consecutivos (128 bytes seguidos y alineados), la lectura se sirve con 4 sectores: es el mínimo, y se dice que el acceso está <b>coalescido</b> (<i>coalesced</i>, «fusionado»). Si piden direcciones separadas, cada hilo puede necesitar su propio sector, y se traen 32 × 32 = 1.024 bytes para usar 128: la GPU gasta el ancho de banda en bytes que nadie lee.</p></div><figure class="fig fig-comparacion" id="09-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 420" style="min-width:700px" role="img" aria-label="Tres patrones de acceso de un warp de 32 hilos a floats de 4 bytes, sobre sectores de 32 bytes. Con zancada 1 el warp lee 128 bytes seguidos y toca 4 sectores, con eficiencia de 100 por ciento. Con zancada 2 toca 8 sectores y la eficiencia es de 50 por ciento. Con zancada 32 toca 32 sectores distintos y la eficiencia es de 12,5 por ciento: viajan 1.024 bytes para usar 128." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d4-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d4-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d4-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d4-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d4-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">ACCESO COALESCIDO: SECTORES DE 32 B QUE TOCA UN WARP (4.096 B DE MEMORIA)</text>
+<text x="20" y="62" class="t t-s t-b">Zancada 1: los 32 hilos leen 32 floats seguidos</text>
+<rect x="330" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="345" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="360" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="375" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="390" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="405" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="420" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="435" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="450" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="465" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="480" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="495" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="510" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="525" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="540" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="555" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="570" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="585" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="600" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="615" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="630" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="645" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="660" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="675" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="690" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="705" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="720" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="735" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="750" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="765" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="780" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="795" y="52" width="13" height="14" rx="2" class="c-tra"/>
+<text x="814" y="63" class="t t-xs t-m">hilos</text>
+<rect x="20" y="76" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="26.4062" y="76" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="32.8125" y="76" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="39.2188" y="76" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="45.625" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="52.0312" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="58.4375" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="64.8438" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="71.25" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="77.6562" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="84.0625" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="90.4688" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="96.875" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="103.281" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="109.688" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="116.094" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="122.5" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="128.906" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="135.312" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="141.719" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="148.125" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="154.531" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="160.938" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="167.344" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="173.75" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="180.156" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="186.562" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="192.969" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="199.375" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="205.781" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="212.188" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="218.594" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="225" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="231.406" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="237.812" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="244.219" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="250.625" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="257.031" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="263.438" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="269.844" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="276.25" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="282.656" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="289.062" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="295.469" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="301.875" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="308.281" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="314.688" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="321.094" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="327.5" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="333.906" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="340.312" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="346.719" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="353.125" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="359.531" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="365.938" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="372.344" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="378.75" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="385.156" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="391.562" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="397.969" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="404.375" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="410.781" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="417.188" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="423.594" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="430" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="436.406" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="442.812" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="449.219" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="455.625" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="462.031" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="468.438" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="474.844" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="481.25" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="487.656" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="494.062" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="500.469" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="506.875" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="513.281" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="519.688" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="526.094" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="532.5" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="538.906" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="545.312" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="551.719" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="558.125" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="564.531" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="570.938" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="577.344" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="583.75" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="590.156" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="596.562" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="602.969" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="609.375" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="615.781" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="622.188" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="628.594" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="635" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="641.406" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="647.812" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="654.219" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="660.625" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="667.031" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="673.438" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="679.844" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="686.25" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="692.656" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="699.062" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="705.469" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="711.875" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="718.281" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="724.688" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="731.094" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="737.5" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="743.906" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="750.312" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="756.719" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="763.125" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="769.531" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="775.938" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="782.344" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="788.75" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="795.156" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="801.562" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="807.969" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="814.375" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="820.781" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="827.188" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="833.594" y="76" width="5.60625" height="22" rx="0" class="caja"/>
+<text x="20" y="116" class="t t-s">4 sectores = 128 B viajan para usar 128 B: eficiencia 100,0 %</text>
+<text x="20" y="158" class="t t-s t-b">Zancada 2: un float de cada dos</text>
+<rect x="330" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="345" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="360" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="375" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="390" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="405" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="420" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="435" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="450" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="465" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="480" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="495" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="510" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="525" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="540" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="555" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="570" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="585" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="600" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="615" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="630" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="645" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="660" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="675" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="690" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="705" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="720" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="735" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="750" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="765" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="780" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="795" y="148" width="13" height="14" rx="2" class="c-tra"/>
+<text x="814" y="159" class="t t-xs t-m">hilos</text>
+<rect x="20" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="26.4062" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="32.8125" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="39.2188" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="45.625" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="52.0312" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="58.4375" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="64.8438" y="172" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="71.25" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="77.6562" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="84.0625" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="90.4688" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="96.875" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="103.281" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="109.688" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="116.094" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="122.5" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="128.906" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="135.312" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="141.719" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="148.125" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="154.531" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="160.938" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="167.344" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="173.75" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="180.156" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="186.562" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="192.969" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="199.375" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="205.781" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="212.188" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="218.594" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="225" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="231.406" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="237.812" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="244.219" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="250.625" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="257.031" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="263.438" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="269.844" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="276.25" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="282.656" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="289.062" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="295.469" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="301.875" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="308.281" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="314.688" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="321.094" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="327.5" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="333.906" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="340.312" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="346.719" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="353.125" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="359.531" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="365.938" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="372.344" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="378.75" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="385.156" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="391.562" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="397.969" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="404.375" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="410.781" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="417.188" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="423.594" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="430" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="436.406" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="442.812" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="449.219" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="455.625" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="462.031" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="468.438" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="474.844" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="481.25" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="487.656" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="494.062" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="500.469" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="506.875" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="513.281" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="519.688" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="526.094" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="532.5" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="538.906" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="545.312" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="551.719" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="558.125" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="564.531" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="570.938" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="577.344" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="583.75" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="590.156" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="596.562" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="602.969" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="609.375" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="615.781" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="622.188" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="628.594" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="635" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="641.406" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="647.812" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="654.219" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="660.625" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="667.031" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="673.438" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="679.844" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="686.25" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="692.656" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="699.062" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="705.469" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="711.875" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="718.281" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="724.688" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="731.094" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="737.5" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="743.906" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="750.312" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="756.719" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="763.125" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="769.531" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="775.938" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="782.344" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="788.75" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="795.156" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="801.562" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="807.969" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="814.375" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="820.781" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="827.188" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="833.594" y="172" width="5.60625" height="22" rx="0" class="caja"/>
+<text x="20" y="212" class="t t-s">8 sectores = 256 B viajan para usar 128 B: eficiencia 50,0 %</text>
+<text x="20" y="254" class="t t-s t-b">Zancada 32: leer una columna</text>
+<rect x="330" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="345" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="360" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="375" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="390" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="405" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="420" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="435" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="450" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="465" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="480" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="495" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="510" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="525" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="540" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="555" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="570" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="585" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="600" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="615" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="630" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="645" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="660" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="675" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="690" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="705" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="720" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="735" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="750" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="765" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="780" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<rect x="795" y="244" width="13" height="14" rx="2" class="c-tra"/>
+<text x="814" y="255" class="t t-xs t-m">hilos</text>
+<rect x="20" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="26.4062" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="32.8125" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="39.2188" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="45.625" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="52.0312" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="58.4375" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="64.8438" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="71.25" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="77.6562" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="84.0625" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="90.4688" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="96.875" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="103.281" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="109.688" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="116.094" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="122.5" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="128.906" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="135.312" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="141.719" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="148.125" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="154.531" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="160.938" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="167.344" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="173.75" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="180.156" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="186.562" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="192.969" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="199.375" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="205.781" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="212.188" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="218.594" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="225" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="231.406" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="237.812" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="244.219" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="250.625" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="257.031" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="263.438" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="269.844" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="276.25" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="282.656" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="289.062" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="295.469" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="301.875" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="308.281" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="314.688" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="321.094" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="327.5" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="333.906" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="340.312" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="346.719" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="353.125" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="359.531" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="365.938" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="372.344" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="378.75" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="385.156" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="391.562" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="397.969" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="404.375" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="410.781" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="417.188" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="423.594" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="430" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="436.406" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="442.812" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="449.219" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="455.625" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="462.031" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="468.438" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="474.844" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="481.25" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="487.656" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="494.062" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="500.469" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="506.875" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="513.281" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="519.688" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="526.094" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="532.5" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="538.906" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="545.312" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="551.719" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="558.125" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="564.531" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="570.938" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="577.344" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="583.75" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="590.156" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="596.562" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="602.969" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="609.375" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="615.781" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="622.188" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="628.594" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="635" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="641.406" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="647.812" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="654.219" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="660.625" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="667.031" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="673.438" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="679.844" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="686.25" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="692.656" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="699.062" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="705.469" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="711.875" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="718.281" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="724.688" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="731.094" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="737.5" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="743.906" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="750.312" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="756.719" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="763.125" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="769.531" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="775.938" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="782.344" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="788.75" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="795.156" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="801.562" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="807.969" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="814.375" y="268" width="5.60625" height="22" rx="0" class="c-enl"/>
+<rect x="820.781" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="827.188" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<rect x="833.594" y="268" width="5.60625" height="22" rx="0" class="caja"/>
+<text x="20" y="308" class="t t-s">32 sectores = 1024 B viajan para usar 128 B: eficiencia 12,5 %</text>
+<text x="20" y="342" class="t t-s t-m">Cada casilla es un sector de 32 B; las verdes son los que el warp toca. Con 4 B por hilo, 32 hilos necesitan 128 B: 4 sectores es el mínimo.</text>
+</svg></div><figcaption><b>Sectores que toca un <i>warp</i>.</b> Tres filas, cada una con los 32 hilos arriba y 4.096 bytes de memoria abajo, dibujados como 128 sectores de 32 B; los verdes son los que el <i>warp</i> toca. Zancada 1: 4 sectores, 128 B para usar 128 B, eficiencia del 100 %. Zancada 2 (un <code>float</code> de cada dos): 8 sectores, 50 %. Zancada 32 (un hilo por fila de 128 bytes, como al leer una columna): 32 sectores, 12,5 %.</figcaption></figure><div class="prose"><p>La regla práctica: <b>los hilos consecutivos de un <i>warp</i> (<code>threadIdx.x</code> consecutivo) deben acceder a direcciones consecutivas.</b> En el filtro, <code>x</code> varía más rápido entre hilos vecinos y la foto se guarda por filas (<code>ent[yy * ancho + xx]</code>), así que los hilos de un <i>warp</i> leen píxeles contiguos de una misma fila: coalescido, sin esfuerzo. El error clásico es intercambiar los ejes y hacer que los hilos vecinos recorran una columna: la misma cantidad de trabajo con hasta ocho veces más tráfico. Lo mismo vale para el arreglo de estructuras frente a la estructura de arreglos del capítulo 6: si cada hilo lee el campo <code>x</code> de una partícula guardada como (x, y, z, m), la zancada es 4 y el <i>warp</i> toca 16 sectores en vez de 4. Con la estructura de arreglos, vuelve a ser coalescido.</p></div><div class="lab" id="09-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Coalescencia: elige cómo acceden los 32 hilos de un <i>warp</i> y mira cuántos sectores de memoria toca</h3></div><p class="hint">Empieza con zancada 1 y mira los 4 sectores del mínimo. Sube la zancada a 2, a 4 y a 8 y mira cómo la eficiencia cae a 50, 25 y 12,5 %. Elige «Una columna de la foto». Prueba una carga de 16 bytes (<code>float4</code>) con zancada 1: cada hilo lee más, pero los sectores siguen siendo los mínimos. Mueve la desalineación: el inicio corrido toca un sector de más. Usa «Otra muestra al azar» para ver direcciones sin patrón.</p><style>
+[id="09-lab-2"] .c9b-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="09-lab-2"] .c9b-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="09-lab-2"] .c9b-svg .m{fill:var(--muted)}
+[id="09-lab-2"] table.c9b-t{border-collapse:collapse;font:500 .8rem var(--f-mono);width:100%}
+[id="09-lab-2"] table.c9b-t td,[id="09-lab-2"] table.c9b-t th{border:1px solid var(--line);padding:3px 6px;text-align:left;white-space:normal}
+[id="09-lab-2"] table.c9b-t th{font:700 .72rem var(--f-display);color:var(--muted);text-align:left}
+</style>
+<div class="opciones">
+  <label>Patrón de acceso del <em>warp</em><select id="c9b-pat">
+    <option value="zancada" selected>Zancada fija (elige la zancada abajo)</option>
+    <option value="columna">Una columna de la foto: un hilo por fila (zancada de 1.920 elementos)</option>
+    <option value="aos">Estructura de 4 campos, solo se lee uno (zancada 4)</option>
+    <option value="azar">Direcciones al azar dentro de 4 KiB</option>
+  </select></label>
+  <label>Ancho de la carga de cada hilo<select id="c9b-w">
+    <option value="4" selected>4 bytes (float)</option>
+    <option value="8">8 bytes (float2)</option>
+    <option value="16">16 bytes (float4)</option>
+  </select></label>
+</div>
+<div class="ctls">
+  <label class="ctl">Zancada entre hilos vecinos <output id="c9b-s-o">1 elemento</output><input id="c9b-s" type="range" min="1" max="32" step="1" value="1"></label>
+  <label class="ctl">Desalineación del inicio <output id="c9b-o-o">0 elementos</output><input id="c9b-o" type="range" min="0" max="7" step="1" value="0"></label>
+</div>
+<div class="btns"><button type="button" id="c9b-otra">Otra muestra al azar</button></div>
+<svg class="c9b-svg" id="c9b-svg" viewBox="0 0 640 230" role="img" aria-label="Los sectores de 32 bytes que toca un warp de 32 hilos, cada uno con la parte usada coloreada"></svg>
+<div class="legend"><span><i style="background:var(--c-enl)"></i>bytes que el <em>warp</em> usa de ese sector</span><span><i style="background:var(--c-apl)"></i>bytes que viajan sin usarse</span></div>
+<div class="tbl"><table class="c9b-t" id="c9b-t"></table></div>
+<div class="readout texto" id="c9b-out" aria-live="polite"></div></div></section>
+<section><h2>Memoria compartida, conflictos de banco y sincronización con <code>__syncthreads</code></h2><div class="analogia"><b>Imagínalo así</b><p>En un taller, cada obrero puede ir a la bodega central a buscar una herramienta, que queda lejos, o el equipo puede dejar las herramientas del trabajo en una mesa común, al alcance de todos. Quien las trae de la bodega las pone en la mesa; los demás las usan sin viajar. Pero antes de que todos empiecen, hay que esperar a que la mesa esté puesta.</p></div><div class="prose"><p>La <b>memoria compartida</b> (<i>shared memory</i>) es una memoria pequeña y rápida que está dentro de cada SM y que es <b>visible para todos los hilos de un bloque</b>. Se declara con <code>__shared__</code>, se reserva una vez por bloque y vive lo que el bloque. Es la manera de organizar a mano la reutilización: los hilos cargan un trozo de la memoria global una vez, y entonces todos lo leen muchas veces desde la memoria compartida, que tiene unas 15 veces menor latencia que la global (19 frente a unos 300 ciclos, capítulo 8). En la T4 un bloque puede usar hasta 64 KiB (con una opción especial; por omisión, 48 KiB).</p><p>Como los hilos de un bloque no avanzan al mismo ritmo, hace falta una <b>barrera</b>: <code>__syncthreads()</code> detiene a cada hilo hasta que todos los del bloque la alcanzan, y garantiza que las escrituras en memoria compartida anteriores a la barrera son visibles después de ella. Es la barrera del capítulo 5 (la de OpenMP) reducida a un bloque. Un ejemplo corto: la suma de 256 números de un bloque, con el árbol de reducción del capítulo 7.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">__global__ void suma_bloque(const float *ent, float *salida) {</span>
+<span class="ln">    __shared__ float t[256];                         // la mesa común del bloque</span>
+<span class="ln">    int i = threadIdx.x;</span>
+<span class="ln">    t[i] = ent[blockIdx.x * 256 + i];                // cada hilo sube un elemento</span>
+<span class="ln">    __syncthreads();                                 // espera a que todos hayan subido el suyo</span>
+<span class="ln">    for (int paso = 128; paso &gt; 0; paso /= 2) {      // 8 pasos: profundidad log2(256)</span>
+<span class="ln">        if (i &lt; paso) t[i] += t[i + paso];</span>
+<span class="ln">        __syncthreads();                             // nadie lee t[] antes de que todos escriban</span>
+<span class="ln">    }</span>
+<span class="ln">    if (i == 0) salida[blockIdx.x] = t[0];           // el hilo 0 publica la suma del bloque</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Dos reglas con <code>__syncthreads()</code>. Primero, <b>todos los hilos del bloque deben llegar a la misma barrera</b>: ponerla dentro de un <code>if</code> que solo algunos cumplen deja a los demás esperando para siempre. Segundo, solo sincroniza <b>dentro</b> de un bloque: entre bloques no hay barrera, y la única manera de que los bloques se vean es terminar el <i>kernel</i> y lanzar otro.</p><p>Queda un detalle de hardware. La memoria compartida está dividida en <b>32 bancos</b> (<i>banks</i>) de 4 bytes, de modo que la palabra <code>k</code> cae en el banco <code>k mod 32</code>, y puede atender un acceso por banco en cada ciclo. Si los 32 hilos de un <i>warp</i> usan 32 bancos distintos, se sirve todo de una vez. Si dos hilos piden palabras distintas del <b>mismo banco</b>, hay un <b>conflicto de banco</b> (<i>bank conflict</i>) y el acceso se serializa: con 32 hilos en el mismo banco son 32 pasadas. El caso típico es una matriz de 32 × 32 <code>float</code>: leer una fila (<code>t[0][tx]</code>) usa un banco por hilo, pero leer una <b>columna</b> (<code>t[tx][0]</code>) pone la dirección <code>32 · tx</code> en todos los hilos, y todas caen en el banco 0. La solución es de una línea: declarar <code>t[32][33]</code>, una columna de relleno que corre cada fila un banco; ahora la dirección <code>33 · tx</code> reparte los 32 hilos en 32 bancos distintos.</p></div><figure class="fig fig-comparacion" id="09-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 660" style="min-width:700px" role="img" aria-label="Conflictos de banco en la memoria compartida: 32 bancos de 4 bytes y 32 hilos de un warp. Leer una fila de un arreglo de 32 por 32 pone un hilo en cada banco: sin conflicto. Leer una columna pone los 32 hilos en el mismo banco: conflicto de 32 vías, 32 pasadas. Con una columna de relleno, el arreglo de 32 por 33, la columna vuelve a repartirse en 32 bancos distintos." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d5-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">MEMORIA COMPARTIDA: 32 BANCOS Y EL CONFLICTO DE LA COLUMNA</text>
+<text x="40" y="52" class="t t-s t-b">Fila: Bs[0][tx], dirección = tx</text>
+<path d="M40 182L744 182" class="ln"/>
+<rect x="42" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="64" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="86" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="108" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="130" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="152" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="174" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="196" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="218" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="240" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="262" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="284" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="306" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="328" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="350" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="372" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="394" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="416" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="438" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="460" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="482" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="504" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="526" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="548" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="570" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="592" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="614" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="636" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="658" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="680" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="702" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="724" y="179" width="18" height="3" rx="1" class="c-enl"/>
+<text x="51" y="194" class="t t-xs t-m" text-anchor="middle">0</text>
+<text x="227" y="194" class="t t-xs t-m" text-anchor="middle">8</text>
+<text x="403" y="194" class="t t-xs t-m" text-anchor="middle">16</text>
+<text x="579" y="194" class="t t-xs t-m" text-anchor="middle">24</text>
+<text x="733" y="194" class="t t-xs t-m" text-anchor="middle">31</text>
+<text x="40" y="214" class="t t-s t-b">sin conflicto: 1 pasada · máximo por banco: 1</text>
+<text x="40" y="244" class="t t-s t-b">Columna: Bs[tx][0], ancho 32, dirección = 32 · tx</text>
+<path d="M40 374L744 374" class="ln"/>
+<rect x="42" y="278" width="18" height="96" rx="1" class="c-apl"/>
+<text x="51" y="386" class="t t-xs t-m" text-anchor="middle">0</text>
+<text x="227" y="386" class="t t-xs t-m" text-anchor="middle">8</text>
+<text x="403" y="386" class="t t-xs t-m" text-anchor="middle">16</text>
+<text x="579" y="386" class="t t-xs t-m" text-anchor="middle">24</text>
+<text x="733" y="386" class="t t-xs t-m" text-anchor="middle">31</text>
+<text x="40" y="406" class="t t-s t-b">conflicto de 32 vías: 32 pasadas · máximo por banco: 32</text>
+<text x="40" y="436" class="t t-s t-b">Columna con relleno: Bs[tx][0], ancho 33, dirección = 33 · tx</text>
+<path d="M40 566L744 566" class="ln"/>
+<rect x="42" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="64" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="86" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="108" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="130" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="152" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="174" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="196" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="218" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="240" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="262" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="284" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="306" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="328" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="350" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="372" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="394" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="416" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="438" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="460" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="482" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="504" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="526" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="548" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="570" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="592" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="614" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="636" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="658" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="680" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="702" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<rect x="724" y="563" width="18" height="3" rx="1" class="c-enl"/>
+<text x="51" y="578" class="t t-xs t-m" text-anchor="middle">0</text>
+<text x="227" y="578" class="t t-xs t-m" text-anchor="middle">8</text>
+<text x="403" y="578" class="t t-xs t-m" text-anchor="middle">16</text>
+<text x="579" y="578" class="t t-xs t-m" text-anchor="middle">24</text>
+<text x="733" y="578" class="t t-xs t-m" text-anchor="middle">31</text>
+<text x="40" y="598" class="t t-s t-b">sin conflicto: 1 pasada · máximo por banco: 1</text>
+<text x="40" y="632" class="t t-s t-m">Eje horizontal: número de banco (0 a 31). Altura: cuántos hilos del warp caen en ese banco; el warp tarda tantas pasadas como el máximo.</text>
+</svg></div><figcaption><b>Conflictos de banco.</b> Tres gráficas de barras, una por patrón, con el número de banco (0 a 31) en el eje horizontal y, en la altura, cuántos hilos de un <i>warp</i> caen en ese banco. Leer una fila de <code>t[32][32]</code>: un hilo por banco, una pasada. Leer una columna de <code>t[32][32]</code>: los 32 hilos en el banco 0, conflicto de 32 vías, 32 pasadas. Leer una columna de <code>t[32][33]</code> (con una columna de relleno): un hilo por banco, una pasada.</figcaption></figure></section>
+<section><h2>WebGPU y WGSL: los mismos conceptos en el navegador</h2><div class="prose"><p>CUDA es de NVIDIA. <b>WebGPU</b> es el estándar del W3C (<i>World Wide Web Consortium</i>) para usar la GPU desde el navegador, sea de quien sea: sobre Vulkan (la interfaz gráfica abierta de Khronos) en Linux y Android, Metal en macOS y iOS y Direct3D 12 (la de Microsoft) en Windows. Chrome lo activó por omisión en 2023 en Windows, macOS y ChromeOS (Chrome 113), y más tarde en Android y Linux; los demás navegadores lo han ido incorporando; en <a href="https://webgpureport.org" target="_blank" rel="noopener">webgpureport.org</a> puedes ver si el tuyo lo tiene y qué límites informa. Su lenguaje de <i>shaders</i> es <b>WGSL</b> (<i>WebGPU Shading Language</i>), y un programa que calcula, sin dibujar nada, es un <b><i>compute shader</b></i>. Es el equivalente de un <i>kernel</i> de CUDA, con otros nombres.</p></div><figure class="fig fig-comparacion" id="09-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 396" style="min-width:700px" role="img" aria-label="Tabla de equivalencias entre CUDA y WGSL con WebGPU: lanzamiento con la malla, tamaño del bloque o grupo, índices locales, de bloque y globales, memoria global, memoria compartida, barrera y copia de datos a la GPU." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d6-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d6-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d6-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d6-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d6-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">LOS MISMOS CONCEPTOS, DOS NOTACIONES</text>
+<rect x="20" y="40" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="60" class="t t-s t-b">Concepto</text>
+<text x="200" y="60" class="t t-s t-b k-tra">CUDA (C++ en la GPU de NVIDIA)</text>
+<text x="530" y="60" class="t t-s t-b k-enl">WGSL y la API de WebGPU (JavaScript)</text>
+<rect x="20" y="78" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="97" class="t t-s t-b">Lanzar</text>
+<text x="200" y="97" class="t t-s t-mono">kernel&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(args)</text>
+<text x="530" y="97" class="t t-s t-mono">dispatchWorkgroups(gx, gy)</text>
+<rect x="20" y="112" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="131" class="t t-s t-b">Tamaño del bloque</text>
+<text x="200" y="131" class="t t-s t-mono">dim3 bloque(16, 16)</text>
+<text x="530" y="131" class="t t-s t-mono">@workgroup_size(16, 16)</text>
+<rect x="20" y="146" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="165" class="t t-s t-b">Índice local</text>
+<text x="200" y="165" class="t t-s t-mono">threadIdx.x, .y</text>
+<text x="530" y="165" class="t t-s t-mono">local_invocation_id.x, .y</text>
+<rect x="20" y="180" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="199" class="t t-s t-b">Índice de bloque</text>
+<text x="200" y="199" class="t t-s t-mono">blockIdx.x, .y</text>
+<text x="530" y="199" class="t t-s t-mono">workgroup_id.x, .y</text>
+<rect x="20" y="214" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="233" class="t t-s t-b">Índice global</text>
+<text x="200" y="233" class="t t-s t-mono">blockIdx.x * blockDim.x + threadIdx.x</text>
+<text x="530" y="233" class="t t-s t-mono">global_invocation_id.x</text>
+<rect x="20" y="248" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="267" class="t t-s t-b">Memoria global</text>
+<text x="200" y="267" class="t t-s t-mono">float *ent (cudaMalloc)</text>
+<text x="530" y="267" class="t t-s t-mono">var&lt;storage, read&gt; ent: array&lt;f32&gt;</text>
+<rect x="20" y="282" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="301" class="t t-s t-b">Memoria compartida</text>
+<text x="200" y="301" class="t t-s t-mono">__shared__ float As[256]</text>
+<text x="530" y="301" class="t t-s t-mono">var&lt;workgroup&gt; As: array&lt;f32, 256&gt;</text>
+<rect x="20" y="316" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="335" class="t t-s t-b">Barrera del bloque</text>
+<text x="200" y="335" class="t t-s t-mono">__syncthreads()</text>
+<text x="530" y="335" class="t t-s t-mono">workgroupBarrier()</text>
+<rect x="20" y="350" width="820" height="30" rx="4" class="caja"/>
+<text x="30" y="369" class="t t-s t-b">Copiar a la GPU</text>
+<text x="200" y="369" class="t t-s t-mono">cudaMemcpy(…, HostToDevice)</text>
+<text x="530" y="369" class="t t-s t-mono">queue.writeBuffer(buf, 0, datos)</text>
+</svg></div><figcaption><b>Los mismos conceptos, dos notaciones.</b> Tabla de nueve filas. Lanzar: <code>kernel&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;</code> frente a <code>dispatchWorkgroups(gx, gy)</code>. Tamaño del bloque: <code>dim3 bloque(16, 16)</code> frente a <code>@workgroup_size(16, 16)</code>. Índice local: <code>threadIdx</code> frente a <code>local_invocation_id</code>. Índice de bloque: <code>blockIdx</code> frente a <code>workgroup_id</code>. Índice global: la cuenta a mano frente a <code>global_invocation_id</code>. Memoria global: un puntero de <code>cudaMalloc</code> frente a una variable <code>storage</code>. Memoria compartida: <code>__shared__</code> frente a <code>var&lt;workgroup&gt;</code>. Barrera: <code>__syncthreads()</code> frente a <code>workgroupBarrier()</code>. Copia a la GPU: <code>cudaMemcpy</code> frente a <code>queue.writeBuffer</code>.</figcaption></figure><div class="prose"><p>El mismo filtro en WGSL es casi una traducción línea por línea:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">struct Params { ancho: u32, alto: u32, r: u32, relleno: u32 }</span>
+<span class="ln">@group(0) @binding(0) var&lt;storage, read&gt; ent: array&lt;f32&gt;;</span>
+<span class="ln">@group(0) @binding(1) var&lt;storage, read_write&gt; sal: array&lt;f32&gt;;</span>
+<span class="ln">@group(0) @binding(2) var&lt;uniform&gt; p: Params;</span>
+<span class="ln"></span>
+<span class="ln">@compute @workgroup_size(16, 16)</span>
+<span class="ln">fn desenfocar(@builtin(global_invocation_id) id: vec3&lt;u32&gt;) {</span>
+<span class="ln">  if (id.x &gt;= p.ancho || id.y &gt;= p.alto) { return; }</span>
+<span class="ln">  let r = i32(p.r);</span>
+<span class="ln">  var suma = 0.0;</span>
+<span class="ln">  for (var dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">    let yy = clamp(i32(id.y) + dy, 0, i32(p.alto) - 1);</span>
+<span class="ln">    for (var dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">      let xx = clamp(i32(id.x) + dx, 0, i32(p.ancho) - 1);</span>
+<span class="ln">      suma += ent[u32(yy) * p.ancho + u32(xx)];</span>
+<span class="ln">    }</span>
+<span class="ln">  }</span>
+<span class="ln">  sal[id.y * p.ancho + id.x] = suma / f32((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Las diferencias están en lo que rodea al <i>kernel</i>. En CUDA, <code>cudaMalloc</code> y <code>cudaMemcpy</code> son llamadas de C. En WebGPU el anfitrión es JavaScript, y todo se hace con <b>buffers</b>, una <b>pipeline</b> compilada de antemano y un <b>codificador de comandos</b> que graba las órdenes y las envía de una vez con <code>queue.submit</code>. Casi todo es asíncrono y devuelve promesas: incluso para leer el resultado hay que pedir <code>mapAsync</code> y esperar. Y como el código corre en tu máquina sin que el sitio sepa qué GPU hay, el navegador impone <b>límites por omisión conservadores</b>: 256 invocaciones por grupo de trabajo (<code>maxComputeInvocationsPerWorkgroup</code>, de modo que 16 × 16 cabe y 32 × 32 no) y 16.384 bytes de memoria de grupo (<code>maxComputeWorkgroupStorageSize</code>), con lo que dos bloques de 32 × 32 <code>float</code> (8 KiB) sí caben.</p></div><figure class="fig fig-flujo" id="09-diagrama-7"><div class="lienzo"><svg viewBox="0 0 860 560" style="min-width:700px" role="img" aria-label="Diagrama de secuencia de un cálculo en WebGPU entre el JavaScript de la página, el dispositivo con su cola y la GPU. Paso 1: requestAdapter y requestDevice. Paso 2: createBuffer y writeBuffer suben la foto. Paso 3: createShaderModule compila el WGSL y createComputePipeline arma la pipeline. Paso 4: se graba un encoder con dispatchWorkgroups(120, 68). Paso 5: queue.submit envía las órdenes y la GPU las ejecuta. Paso 6: mapAsync devuelve una promesa que se cumple al terminar, y getMappedRange entrega el resultado." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a09d7-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a09d7-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a09d7-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a09d7-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a09d7-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">UN CÁLCULO EN WEBGPU, DE LA PÁGINA A LA GPU</text>
+<rect x="25" y="40" width="170" height="44" rx="8" class="c-tra"/>
+<text x="110" y="60" class="t t-b" text-anchor="middle">JavaScript</text>
+<text x="110" y="76" class="t t-s t-m" text-anchor="middle">la página</text>
+<path d="M110 84L110 530" class="vida"/>
+<rect x="275" y="40" width="170" height="44" rx="8" class="c-fis"/>
+<text x="360" y="60" class="t t-b" text-anchor="middle">Dispositivo y cola</text>
+<text x="360" y="76" class="t t-s t-m" text-anchor="middle">GPUDevice, GPUQueue</text>
+<path d="M360 84L360 530" class="vida"/>
+<rect x="525" y="40" width="170" height="44" rx="8" class="c-enl"/>
+<text x="610" y="60" class="t t-b" text-anchor="middle">GPU</text>
+<text x="610" y="76" class="t t-s t-m" text-anchor="middle">el hardware</text>
+<path d="M610 84L610 530" class="vida"/>
+<path d="M110 112L358 112" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d7-tra)"/>
+<text x="235" y="105" class="t t-s t-b" text-anchor="middle">① requestAdapter, requestDevice</text>
+<text x="235" y="126" class="t t-s t-m" text-anchor="middle">sin GPU, la página usa un respaldo en la CPU</text>
+<path d="M110 168L358 168" class="ln s-red" style="stroke-width:2" marker-end="url(#a09d7-red)"/>
+<text x="235" y="161" class="t t-s t-b" text-anchor="middle">② createBuffer ×4, writeBuffer</text>
+<text x="235" y="182" class="t t-s t-m" text-anchor="middle">ent, sal, params, y uno para leer</text>
+<path d="M110 224L358 224" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d7-tra)"/>
+<text x="235" y="217" class="t t-s t-b" text-anchor="middle">③ createShaderModule(WGSL)</text>
+<text x="235" y="238" class="t t-s t-m" text-anchor="middle">createComputePipeline; los errores llegan aquí</text>
+<rect x="25" y="266" width="170" height="52" rx="4" class="caja"/>
+<text x="110" y="284" class="t t-s t-b" text-anchor="middle">④ createCommandEncoder</text>
+<text x="110" y="300" class="t t-s t-mono" text-anchor="middle">dispatchWorkgroups(120, 68)</text>
+<text x="485" y="292" class="t t-s t-m" text-anchor="middle">solo se graban las órdenes: no corre nada</text>
+<path d="M110 356L358 356" class="ln s-tra" style="stroke-width:2" marker-end="url(#a09d7-tra)"/>
+<text x="235" y="349" class="t t-s t-b" text-anchor="middle">⑤ queue.submit([comandos])</text>
+<path d="M360 378L608 378" class="ln s-enl" style="stroke-width:2" marker-end="url(#a09d7-enl)"/>
+<text x="485" y="371" class="t t-s t-b" text-anchor="middle">se ejecutan en orden</text>
+<rect x="525" y="388" width="170" height="36" rx="4" class="caja"/>
+<text x="610" y="410" class="t t-s" text-anchor="middle">8.160 grupos de trabajo</text>
+<path d="M610 456L362 456" class="ln s-enl" style="stroke-width:2" marker-end="url(#a09d7-enl)"/>
+<text x="485" y="449" class="t t-s t-b" text-anchor="middle">terminó</text>
+<path d="M360 480L112 480" class="ln s-red" style="stroke-width:3" marker-end="url(#a09d7-red)"/>
+<text x="235" y="473" class="t t-s t-b" text-anchor="middle">⑥ mapAsync(READ): la promesa se cumple</text>
+<text x="235" y="496" class="t t-s t-m" text-anchor="middle">getMappedRange() da el resultado</text>
+<rect x="720" y="90" width="130" height="70" rx="4" class="c-tra"/>
+<text x="785" y="110" class="t t-s t-b" text-anchor="middle">asíncrono:</text>
+<text x="785" y="126" class="t t-s" text-anchor="middle">todo devuelve</text>
+<text x="785" y="142" class="t t-s" text-anchor="middle">promesas</text>
+<rect x="720" y="340" width="130" height="36" rx="4" class="c-enl"/>
+<text x="785" y="363" class="t t-s t-b" text-anchor="middle">un solo envío</text>
+</svg></div><figcaption><b>Un cálculo en WebGPU.</b> Tres participantes: el JavaScript de la página, el dispositivo con su cola y la GPU. ① <code>requestAdapter</code> y <code>requestDevice</code>; si no hay GPU, la página usa un respaldo en la CPU. ② <code>createBuffer</code> y <code>writeBuffer</code> suben la foto y los parámetros. ③ <code>createShaderModule</code> compila el WGSL y <code>createComputePipeline</code> arma la <i>pipeline</i>; los errores de compilación llegan aquí. ④ Se graba un codificador con <code>dispatchWorkgroups(120, 68)</code>; todavía no corre nada. ⑤ <code>queue.submit</code> envía las órdenes y la GPU las ejecuta en orden, 8.160 grupos de trabajo. ⑥ <code>mapAsync(READ)</code> devuelve una promesa que se cumple al terminar, y <code>getMappedRange()</code> entrega el resultado.</figcaption></figure></section>
+<section><h2>Otros caminos: OpenCL, HIP, SYCL, Metal y Triton</h2><div class="prose"><p>CUDA y WebGPU no son los únicos. Casi todos comparten el modelo (anfitrión, <i>kernel</i>, malla de bloques, memoria compartida) con otros nombres:</p><ul><li><b>OpenCL</b> (<i>Open Computing Language</i>): el estándar abierto de Khronos, de 2008, para GPU de cualquier fabricante, y también para CPU. Su <i>kernel</i> es de un dialecto de C; hoy se usa menos que CUDA.</li><li><b>HIP</b> (<i>Heterogeneous-computing Interface for Portability</i>): la capa de AMD dentro de ROCm (<i>Radeon Open Compute</i>, la plataforma de cómputo de AMD). Es casi CUDA con otros prefijos (<code>hipMalloc</code>, <code>hipMemcpy</code>), de modo que un programa CUDA suele pasarse a HIP con pocos cambios.</li><li><b>SYCL</b>: el estándar de Khronos de C++ de fuente única, en que el anfitrión y el <i>kernel</i> están en el mismo archivo, con implementaciones para NVIDIA, AMD e Intel.</li><li><b>Metal</b>: la API (<i>Application Programming Interface</i>) de Apple para sus GPU, con su propio lenguaje de <i>shaders</i>. WebGPU la usa por debajo en macOS.</li><li><b>Triton</b>: un lenguaje de Python, de OpenAI, en que no se programa un hilo sino un <b>bloque</b> completo de datos, y el compilador decide cómo repartirlo entre los hilos y cuándo usar la memoria compartida. Muchos <i>kernels</i> de los modelos de inteligencia artificial (IA) se escriben hoy así.</li></ul><p>Y arriba de todos, lo que casi todo el mundo usa: bibliotecas que ocultan el <i>kernel</i>. <code>cuBLAS</code> para el álgebra lineal (lo retoma el capítulo 10), <code>CuPy</code> o <code>Numba</code> desde Python, y <code>PyTorch</code>, donde mover un tensor con <code>.to("cuda")</code> ya lanza <i>kernels</i> escritos por otros.</p></div></section>
+<section><h2>El filtro de desenfoque en la GPU</h2><div class="prose"><p>Con todo junto, el programa completo en CUDA tiene la forma de la práctica de más abajo: generar la foto en el anfitrión, reservar, copiar, lanzar, copiar de vuelta y medir cada fase con eventos. El <i>kernel</i> es el de la segunda sección, sin tocar. La versión de un hilo en C tarda unos 160 ms con r = 4 en el equipo de referencia; el modelo da a la T4 un piso de 0,05 ms para el cálculo, y lo que se pierde en el camino es lo que mide la práctica.</p><p>Hay una forma de hacerlo mejor que el modelo ya sugiere. Cada píxel se lee 81 veces (una por cada vecino de la ventana de 9 × 9), y los hilos vecinos comparten casi toda su ventana. Un bloque puede cargar una vez en memoria compartida el trozo de foto que necesita, con un borde (<i>halo</i>) de r píxeles alrededor, y desde ahí calcular todos sus píxeles: es el <i>tiling</i> de la multiplicación de matrices, aplicado a una plantilla. Además, el desenfoque de caja es <b>separable</b>: se puede hacer en dos pasadas, una por filas y otra por columnas, con 2 · (2r + 1) lecturas por píxel en vez de (2r + 1)². Con r = 4 son 18 en vez de 81. El halo es del capítulo 7 (plantillas); la separabilidad se usa aquí por primera vez. Ambas mejoras las recompensa más la GPU que la CPU.</p></div><div class="lab" id="09-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Editor de WGSL en vivo: escribe el <i>kernel</i> del filtro, cambia el tamaño del grupo de trabajo y mira la imagen y el tiempo</h3></div><p class="hint">El código del filtro está en el cuadro de texto. Pulsa «Ejecutar el kernel» y mira la imagen desenfocada y el desglose del tiempo: subir, calcular, traer. Cambia el radio, cambia el tamaño del grupo de trabajo (el selector reescribe <code>@workgroup_size</code>) y repite. Elige 32 × 32: 1.024 invocaciones pasan del límite por omisión de WebGPU, y el laboratorio lo avisa en vez de fallar. Edita el código (cambia el <code>suma / ventana</code> o quita el <code>clamp</code>) y mira qué pasa con el resultado y con el aviso de coincidencia. Si tu navegador no tiene WebGPU, el laboratorio muestra el mismo código, corre el equivalente en JavaScript en la CPU y lo dice en la lectura.</p><style>
+[id="09-lab-1"] .c9a-cod{width:100%;box-sizing:border-box;min-height:23em;font:500 .8rem/1.45 var(--f-mono);background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical;tab-size:2;white-space:pre;overflow:auto}
+[id="09-lab-1"] .c9a-par{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+[id="09-lab-1"] .c9a-par figure{margin:0;display:grid;gap:3px}
+[id="09-lab-1"] .c9a-par figcaption{font:600 .78rem var(--f-display);color:var(--muted)}
+[id="09-lab-1"] .c9a-par canvas{width:100%;height:auto;display:block;border-radius:6px;border:1px solid var(--line);background:var(--paper)}
+[id="09-lab-1"] .c9a-modo{font:600 .82rem var(--f-display);padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--paper)}
+[id="09-lab-1"] .c9a-modo.gpu{border-color:var(--c-enl);background:var(--c-enl-s)}
+[id="09-lab-1"] .c9a-modo.cpu{border-color:var(--c-fis);background:var(--c-fis-s)}
+[id="09-lab-1"] table.c9a-t{border-collapse:collapse;font:500 .8rem var(--f-mono);width:100%}
+[id="09-lab-1"] table.c9a-t td,[id="09-lab-1"] table.c9a-t th{border:1px solid var(--line);padding:3px 6px;text-align:left;white-space:normal}
+[id="09-lab-1"] table.c9a-t th{font:700 .72rem var(--f-display);color:var(--muted);text-align:left}
+[id="09-lab-1"] .c9a-err{font:500 .8rem var(--f-mono);color:var(--c-apl);white-space:pre-wrap;margin:0}
+[id="09-lab-1"] details pre{font:500 .78rem/1.4 var(--f-mono);background:var(--paper);padding:8px;border-radius:8px;overflow:auto;margin:6px 0 0}
+@media (max-width:600px){[id="09-lab-1"] .c9a-par{grid-template-columns:1fr}}
+</style>
+<div class="c9a-modo" id="c9a-modo" aria-live="polite">Comprobando si este navegador tiene WebGPU…</div>
+<div class="ctls">
+  <label class="ctl">Radio del desenfoque <output id="c9a-r-o">4</output><input id="c9a-r" type="range" min="1" max="8" step="1" value="4"></label>
+</div>
+<div class="opciones">
+  <label>Tamaño del grupo de trabajo<select id="c9a-wg">
+    <option value="8,8">8 × 8 = 64 invocaciones</option>
+    <option value="16,16" selected>16 × 16 = 256 invocaciones</option>
+    <option value="32,8">32 × 8 = 256 invocaciones</option>
+    <option value="8,32">8 × 32 = 256 invocaciones</option>
+    <option value="64,4">64 × 4 = 256 invocaciones</option>
+    <option value="32,32">32 × 32 = 1.024 invocaciones (pasa del límite por omisión)</option>
+  </select></label>
+</div>
+<label class="hint" for="c9a-cod">El <em>kernel</em> en WGSL. Edítalo: la primera línea de la función es la del grupo de trabajo, y el selector de arriba la reescribe.</label>
+<textarea class="c9a-cod" id="c9a-cod" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Código WGSL del kernel desenfocar"></textarea>
+<div class="btns">
+  <button type="button" class="primary" id="c9a-run">Ejecutar el kernel</button>
+  <button type="button" id="c9a-reset">Restaurar el código</button>
+</div>
+<div class="c9a-par">
+  <figure><canvas id="c9a-c0" width="1920" height="1080" role="img" aria-label="La foto del curso: un tablero de casillas de 64 píxeles con un degradado horizontal"></canvas><figcaption>La foto del curso (1920 × 1080)</figcaption></figure>
+  <figure><canvas id="c9a-c1" width="1920" height="1080" role="img" aria-label="La foto después del desenfoque de caja"></canvas><figcaption id="c9a-cap">Resultado</figcaption></figure>
+</div>
+<div class="tbl"><table class="c9a-t" id="c9a-t"></table></div>
+<pre class="c9a-err" id="c9a-err" role="status" aria-live="polite"></pre>
+<div class="readout texto" id="c9a-out" aria-live="polite"></div>
+<details>
+  <summary>El mismo filtro en JavaScript (lo que corre el laboratorio cuando no hay WebGPU)</summary>
+  <pre id="c9a-js"></pre>
+</details></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Corre el filtro en la GPU del navegador y luego en CUDA con Google Colab</h3></div><p>La primera parte usa el laboratorio anterior y no instala nada. La segunda necesita una cuenta de Google (Colab es gratuito y da una GPU T4, sujeta a disponibilidad). No usa datos tuyos: la foto es la sintética del curso.</p><ol class="steps"><li><span>En el laboratorio «Editor de WGSL en vivo», con r = 4 y el grupo de 16 × 16, pulsa «Ejecutar el kernel» tres veces y anota los tres tiempos: subir, calcular y traer.</span></li><li><span>Abre <a href="https://colab.research.google.com" target="_blank" rel="noopener">colab.research.google.com</a>, crea un cuaderno nuevo y elige <b>Entorno de ejecución, Cambiar tipo de entorno, GPU T4</b>. En la primera celda escribe este comando y ejecútalo (confirma que ves una GPU y la versión de CUDA):</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>!nvidia-smi</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="3" style="counter-reset:st 2"><li><span>En una celda nueva, pega el programa completo. La primera línea, <code>%%writefile</code>, lo guarda como <code>desenfoque.cu</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">%%writefile desenfoque.cu</span>
+<span class="ln">#include &lt;cstdio&gt;</span>
+<span class="ln">#include &lt;cstdlib&gt;</span>
+<span class="ln">#include &lt;cuda_runtime.h&gt;</span>
+<span class="ln"></span>
+<span class="ln">#define ANCHO 1920</span>
+<span class="ln">#define ALTO 1080</span>
+<span class="ln"></span>
+<span class="ln">__global__ void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    int x = blockIdx.x * blockDim.x + threadIdx.x;</span>
+<span class="ln">    int y = blockIdx.y * blockDim.y + threadIdx.y;</span>
+<span class="ln">    if (x &gt;= ancho || y &gt;= alto) return;</span>
+<span class="ln">    float suma = 0.0f;</span>
+<span class="ln">    for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">        int yy = min(max(y + dy, 0), alto - 1);</span>
+<span class="ln">        for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">            int xx = min(max(x + dx, 0), ancho - 1);</span>
+<span class="ln">            suma += ent[yy * ancho + xx];</span>
+<span class="ln">        }</span>
+<span class="ln">    }</span>
+<span class="ln">    sal[y * ancho + x] = suma / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    int r = argc &gt; 1 ? atoi(argv[1]) : 4;</span>
+<span class="ln">    int bx = argc &gt; 2 ? atoi(argv[2]) : 16;</span>
+<span class="ln">    int by = argc &gt; 3 ? atoi(argv[3]) : 16;</span>
+<span class="ln">    size_t bytes = (size_t)ANCHO * ALTO * sizeof(float);</span>
+<span class="ln">    float *h_ent = (float *)malloc(bytes), *h_sal = (float *)malloc(bytes);</span>
+<span class="ln">    for (int y = 0; y &lt; ALTO; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ANCHO; x++)</span>
+<span class="ln">            h_ent[y * ANCHO + x] = 0.7f * (((x / 64) + (y / 64)) % 2) + 0.3f * (float)x / ANCHO;</span>
+<span class="ln"></span>
+<span class="ln">    float *d_ent, *d_sal;</span>
+<span class="ln">    cudaMalloc(&amp;d_ent, bytes);</span>
+<span class="ln">    cudaMalloc(&amp;d_sal, bytes);</span>
+<span class="ln">    dim3 bloque(bx, by);</span>
+<span class="ln">    dim3 malla((ANCHO + bx - 1) / bx, (ALTO + by - 1) / by);</span>
+<span class="ln"></span>
+<span class="ln">    desenfocar&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(d_ent, d_sal, ANCHO, ALTO, r);   // calentamiento</span>
+<span class="ln">    cudaDeviceSynchronize();</span>
+<span class="ln"></span>
+<span class="ln">    cudaEvent_t e0, e1, e2, e3;</span>
+<span class="ln">    cudaEventCreate(&amp;e0); cudaEventCreate(&amp;e1); cudaEventCreate(&amp;e2); cudaEventCreate(&amp;e3);</span>
+<span class="ln">    cudaEventRecord(e0);</span>
+<span class="ln">    cudaMemcpy(d_ent, h_ent, bytes, cudaMemcpyHostToDevice);</span>
+<span class="ln">    cudaEventRecord(e1);</span>
+<span class="ln">    desenfocar&lt;&lt;&lt;malla, bloque&gt;&gt;&gt;(d_ent, d_sal, ANCHO, ALTO, r);</span>
+<span class="ln">    cudaEventRecord(e2);</span>
+<span class="ln">    cudaMemcpy(h_sal, d_sal, bytes, cudaMemcpyDeviceToHost);</span>
+<span class="ln">    cudaEventRecord(e3);</span>
+<span class="ln">    cudaEventSynchronize(e3);</span>
+<span class="ln"></span>
+<span class="ln">    float subir, calcular, traer;</span>
+<span class="ln">    cudaEventElapsedTime(&amp;subir, e0, e1);</span>
+<span class="ln">    cudaEventElapsedTime(&amp;calcular, e1, e2);</span>
+<span class="ln">    cudaEventElapsedTime(&amp;traer, e2, e3);</span>
+<span class="ln">    printf("r=%d bloque=%dx%d malla=%dx%d\n", r, bx, by, malla.x, malla.y);</span>
+<span class="ln">    printf("subir %.3f ms | calcular %.3f ms | traer %.3f ms | el calculo es el %.1f %%\n",</span>
+<span class="ln">           subir, calcular, traer, 100.0f * calcular / (subir + calcular + traer));</span>
+<span class="ln">    printf("error de CUDA: %s, h_sal[centro]=%.4f\n", cudaGetErrorString(cudaGetLastError()),</span>
+<span class="ln">           h_sal[(ALTO / 2) * ANCHO + ANCHO / 2]);</span>
+<span class="ln">    cudaFree(d_ent); cudaFree(d_sal); free(h_ent); free(h_sal);</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 65 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="4" style="counter-reset:st 3"><li><span>En otra celda, compila y ejecuta. La T4 es de arquitectura Turing (<code>sm_75</code>):</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>!nvcc -O2 -arch=sm_75 desenfoque.cu -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>!./desenfoque 4 16 16</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>!./desenfoque 4 32 32</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>!./desenfoque 8 16 16</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="5" style="counter-reset:st 4"><li><span>Si tienes una GPU NVIDIA propia con el kit CUDA instalado, puedes compilar el mismo archivo en tu equipo, sin Colab:</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>nvcc -O2 desenfoque.cu -o desenfoque.exe</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\desenfoque.exe 4 16 16</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><p class="cmd-nota">macOS no tiene CUDA: usa Colab</p></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>nvcc -O2 desenfoque.cu -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./desenfoque 4 16 16</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> en la T4, el modelo del capítulo predice copias de unos 0,66 ms en cada sentido y un cálculo de décimas de milisegundo o menos: el cálculo debería ser una fracción pequeña del total, de unos pocos por ciento. Compara con el laboratorio del navegador, donde el cálculo se mide en tu GPU y las copias pueden ser mucho más cortas si tu GPU comparte memoria con la CPU. Con r = 8 el cálculo crece unas 3,6 veces ((17/9)² = 3,57 ventanas por píxel) y la copia no cambia: la proporción se mueve hacia el cálculo. Si los tiempos de tu ejecución difieren de las cifras del modelo, es normal: el modelo es una cota, y los tiempos reales dependen de la GPU que te toque en Colab y de si otra tarea la comparte.</p></div><div class="ml"><b>En la práctica</b><p><b>Dónde vive esto hoy.</b> Casi nadie escribe un <i>kernel</i> a mano para multiplicar matrices o hacer una convolución: lo hacen las bibliotecas de los fabricantes (<code>cuBLAS</code>, de álgebra lineal; <code>cuDNN</code>, de redes neuronales; y <code>Thrust</code>, de algoritmos paralelos en C++, en NVIDIA; <code>rocBLAS</code>, el equivalente de cuBLAS, en AMD), y los marcos de IA como PyTorch y JAX (la biblioteca de Google para cálculo numérico) los llaman por debajo. Los <i>kernels</i> a mano se escriben donde ninguna biblioteca llega: una operación nueva, una fusión de varias operaciones en una sola pasada por memoria para evitar viajes, o una atención más eficiente. Las GPU de Colab, de un laboratorio o de la nube se usan para eso, y WebGPU lleva la misma idea al navegador: modelos de IA que corren en tu máquina sin enviar datos a un servidor y visualizaciones con millones de partículas. En todos los casos, las dos reglas de este capítulo son las que deciden si el programa es rápido: que el cálculo justifique el viaje y que los accesos vayan juntos.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>En la GPU se escribe el cuerpo del bucle, un <b>kernel</b> para un solo hilo, y se lanza sobre una <b>malla de bloques de hilos</b>; cada hilo calcula su índice con <code>blockIdx</code>, <code>blockDim</code> y <code>threadIdx</code>, y los hilos sobrantes se descartan con un <code>if</code>. El <b>anfitrión</b> y el <b>dispositivo</b> tienen memorias separadas unidas por PCIe, 25 veces más lento que la memoria de la GPU, y por eso hay que decidir si el cálculo justifica el viaje: en el filtro, la copia es más del 95 % del tiempo. Dentro de la GPU, el rendimiento depende de que los hilos de un <i>warp</i> accedan a direcciones juntas (<b>acceso coalescido</b>) y de que los datos reutilizados vivan en la <b>memoria compartida</b>, con una barrera <code>__syncthreads()</code> y sin <b>conflictos de banco</b>. WebGPU y WGSL ofrecen los mismos conceptos en el navegador, con otros nombres y con límites por omisión más conservadores.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>Para la foto de 1.920 × 1.080 con bloques de 16 × 16, ¿cuántos bloques, cuántos hilos y cuántos sobran?</summary><p>120 × 68 = 8.160 bloques; 8.160 × 256 = 2.088.960 hilos; sobran 2.088.960 − 2.073.600 = 15.360, los de las últimas 8 filas de hilos, que salen por el <code>if</code>.</p></details><details><summary>¿Qué bloque y qué hilo atienden el píxel (x = 1.000, y = 500)?</summary><p>x: 1.000 = 62 · 16 + 8, así que <code>blockIdx.x</code> = 62 y <code>threadIdx.x</code> = 8. y: 500 = 31 · 16 + 4, así que <code>blockIdx.y</code> = 31 y <code>threadIdx.y</code> = 4.</p></details><details><summary>¿Cuántos FLOP por byte copiado necesita un cálculo en la T4 para que su tiempo iguale al de la copia por PCIe?</summary><p>8,1 TFLOP/s dividido entre 12,5 GB/s da unos 650 FLOP por byte. La multiplicación de matrices (n/6 FLOP por byte) lo logra con n ≈ 3.900.</p></details><details><summary>Un <i>warp</i> lee <code>float</code> con zancada 4 entre hilos vecinos, ¿cuántos sectores de 32 bytes toca y qué eficiencia tiene?</summary><p>Cada hilo está a 16 bytes del siguiente, así que cada sector de 32 B sirve a 2 hilos: 16 sectores, 512 bytes para usar 128; eficiencia del 25 %.</p></details><details><summary>¿Por qué un <code>__syncthreads()</code> dentro de un <code>if (i &lt; 100)</code> en un bloque de 256 hilos es un error?</summary><p>Porque solo los hilos con <code>i &lt; 100</code> llegan a la barrera, y esperan a los demás, que nunca llegan: el bloque se queda bloqueado (o el comportamiento es indefinido). Todos los hilos del bloque deben alcanzar la misma barrera.</p></details><details><summary>En WebGPU con los límites por omisión, ¿cabe un grupo de trabajo de 32 × 32? ¿Y dos bloques de 32 × 32 <code>float</code> en memoria de grupo?</summary><p>El grupo no cabe: 1.024 invocaciones pasan de las 256 permitidas. Los dos bloques de memoria sí: 2 · 32 · 32 · 4 B = 8.192 B, menos de 16.384.</p></details><details><summary>¿Qué arreglo de memoria compartida evita el conflicto al leer una columna, <code>t[32][32]</code> o <code>t[32][33]</code>?</summary><p><code>t[32][33]</code>: la dirección de <code>t[tx][0]</code> es <code>33 · tx</code>, y esas 32 direcciones caen en 32 bancos distintos. Con <code>t[32][32]</code>, la dirección <code>32 · tx</code> cae siempre en el banco 0.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué garantiza el orden de las operaciones dentro de un flujo de CUDA que usa <code>cudaMemcpyAsync</code>, y cómo se ordenan dos flujos distintos con eventos (<code>cudaStreamWaitEvent</code>)?<small>Pista: busca «CUDA stream ordering cudaStreamWaitEvent».</small></li><li>Con la memoria unificada, ¿qué pasa cuando la GPU toca una página que está en la RAM (fallo de página en la GPU), y cómo ayuda <code>cudaMemPrefetchAsync</code>?<small>Pista: busca «CUDA unified memory page fault prefetch».</small></li><li>¿Por qué las GPU de los chips Apple M comparten memoria con la CPU, y qué ventajas y límites tiene eso frente a una GPU discreta con memoria propia?</li><li>¿Qué son los <i>warp shuffle</i> (<code>__shfl_sync</code>) y cómo permiten sumar entre hilos de un <i>warp</i> sin memoria compartida?</li><li>¿Qué son los gráficos de CUDA (<i>CUDA Graphs</i>) y qué problema del lanzamiento de muchos <i>kernels</i> pequeños resuelven?</li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html" target="_blank" rel="noopener">CUDA C++ Programming Guide <small>la referencia oficial de CUDA: el modelo de hilos, las memorias y los accesos coalescidos, en inglés</small></a><a class="vid" href="https://developer.nvidia.com/blog/using-shared-memory-cuda-cc/" target="_blank" rel="noopener">Using Shared Memory in CUDA C/C++ <small>el blog técnico de NVIDIA sobre la memoria compartida y los conflictos de banco, en inglés</small></a><a class="vid" href="https://www.w3.org/TR/webgpu/" target="_blank" rel="noopener">Especificación de WebGPU <small>el estándar del W3C, con los límites (<code>limits</code>) y sus valores por omisión, en inglés</small></a><a class="vid" href="https://www.w3.org/TR/WGSL/" target="_blank" rel="noopener">Especificación de WGSL <small>el lenguaje de <i>shaders</i> de WebGPU, en inglés</small></a><a class="vid" href="https://webgpufundamentals.org/" target="_blank" rel="noopener">WebGPU Fundamentals <small>tutoriales en inglés, con ejemplos de cálculo en la GPU y de copia de datos</small></a><a class="vid" href="https://webgpureport.org" target="_blank" rel="noopener">webgpureport.org <small>muestra si tu navegador tiene WebGPU y los límites de tu adaptador</small></a><a class="vid" href="https://www.nvidia.com/en-us/data-center/tesla-t4/" target="_blank" rel="noopener">NVIDIA T4 <small>la ficha pública de la GPU de referencia: 2.560 núcleos CUDA, 320 núcleos tensoriales, 16 GB y 8,1 TFLOP/s en FP32 (punto flotante de 32 bits), en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="09-lab-2"]');
+  const $=id=>raiz.querySelector('#c9b-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  let semilla=11;
+  const rnd=()=>{semilla=(semilla*1103515245+12345)&0x7fffffff;return semilla/0x80000000;};
+  function direcciones(){
+    const w=+$('w').value,pat=$('pat').value,off=+$('o').value,A=[];
+    let st=+$('s').value;
+    if(pat==='columna')st=1920;else if(pat==='aos')st=4;
+    const base=off*4; /* el inicio se corre de a 4 bytes */
+    if(pat==='azar'){const usados=new Set();while(A.length<32){const a=Math.floor(rnd()*(4096/w))*w;if(!usados.has(a)){usados.add(a);A.push(a);}}return {A,w,st:null};}
+    for(let l=0;l<32;l++)A.push(base+l*st*w);
+    return {A,w,st};
+  }
+  function dibujar(){
+    const pat=$('pat').value,off=+$('o').value,w=+$('w').value;
+    const bloqueado=pat!=='zancada';
+    $('s').disabled=bloqueado;$('o').disabled=pat==='azar';
+    $('s-o').textContent=(pat==='columna'?1920:pat==='aos'?4:$('s').value)+' elemento'+((pat==='zancada'&&+$('s').value===1)?'':'s');
+    $('o-o').textContent=off+' elemento'+(off===1?'':'s')+' ('+(off*4)+' B)';
+    const {A,st}=direcciones();
+    /* sectores de 32 B: cada hilo toca los sectores que cubren [a, a+w) */
+    const mapa=new Map();
+    A.forEach(a=>{for(let s=Math.floor(a/32);s<=Math.floor((a+w-1)/32);s++){const lo=Math.max(a,s*32),hi=Math.min(a+w,s*32+32);mapa.set(s,(mapa.get(s)||0)+(hi-lo));}});
+    const sect=[...mapa.entries()].sort((x,y)=>x[0]-y[0]);
+    const lineas=new Set(sect.map(([s])=>Math.floor(s/4))).size;
+    const util=32*w,mov=sect.length*32,efi=util/mov;
+    /* dibujo */
+    const W=640,cols=16,cw=36,ch=34,x0=14;
+    const filas=Math.ceil(sect.length/cols),H=60+filas*(ch+8)+10;
+    let s='<text x="14" y="20" style="font-size:13px" font-weight="700">Un <tspan class="m" font-weight="500">warp</tspan> de 32 hilos lee '+util+' bytes y toca '+sect.length+' sector'+(sect.length===1?'':'es')+' de 32 B</text>';
+    s+='<text x="14" y="40" class="m" style="font-size:11px">cada casilla es un sector; el relleno verde es lo que el warp usa y el resto, lo que viaja de más</text>';
+    sect.forEach(([id,u],k)=>{
+      const c=k%cols,f=Math.floor(k/cols),x=x0+c*(cw+2),y=52+f*(ch+8),fh=Math.max(1,ch*(Math.min(u,32)/32));
+      s+='<rect x="'+x+'" y="'+y+'" width="'+cw+'" height="'+ch+'" rx="3" style="fill:var(--c-apl-s);stroke:var(--c-apl);stroke-width:1"/>'+
+         '<rect x="'+x+'" y="'+(y+ch-fh)+'" width="'+cw+'" height="'+fh+'" rx="3" style="fill:var(--c-enl);opacity:.85"/>'+
+         '<text x="'+(x+cw/2)+'" y="'+(y+ch+11)+'" text-anchor="middle" class="m" style="font-size:9px">'+(sect.length>1?(id-sect[0][0]>999?'…':'+'+(id-sect[0][0])):'0')+'</text>';});
+    $('svg').setAttribute('viewBox','0 0 '+W+' '+(H+6));
+    $('svg').innerHTML=s;
+    const FOTO=8294400,BW=320e9,ideal=FOTO/BW*1e3,real=ideal/efi;
+    $('t').innerHTML=
+      '<tr><th>Bytes que el <em>warp</em> necesita</th><td>'+nf(util,0)+' B (32 hilos × '+w+' B)</td></tr>'+
+      '<tr><th>Sectores de 32 B tocados</th><td>'+sect.length+' (el mínimo posible sería '+(util/32)+')</td></tr>'+
+      '<tr><th>Líneas de 128 B tocadas</th><td>'+lineas+' (el mínimo sería '+Math.ceil(util/128)+')</td></tr>'+
+      '<tr><th>Bytes que viajan</th><td>'+nf(mov,0)+' B</td></tr>'+
+      '<tr><th>Eficiencia de la transacción</th><td>'+nf(100*efi,1)+' %</td></tr>'+
+      '<tr><th>Leer la foto (8,29 MB) a 320 GB/s</th><td>'+nf(real*1000,0)+' µs (ideal: '+nf(ideal*1000,0)+' µs)</td></tr>';
+    let msg;
+    if(efi>=0.999)msg='<b>Acceso coalescido.</b> Los 32 hilos usan cada byte de los sectores que se traen: toda la transferencia es útil, y la lectura de la foto tarda lo que dice el ancho de banda.';
+    else if(efi>=0.7)msg='<b>Casi coalescido.</b> El inicio desalineado hace que el <em>warp</em> toque un sector más de los necesarios: '+nf(100*(1-efi),0)+' % de lo que viaja se desperdicia. Por eso las matrices se reservan alineadas.';
+    else msg='<b>Acceso disperso.</b> Cada sector de 32 B trae datos de pocos hilos, y los demás bytes viajan sin usarse: la eficiencia cae al '+nf(100*efi,1)+' % y la lectura tarda '+nf(1/efi,1).replace(',0','')+' veces más de lo que el ancho de banda permitiría.';
+    $('out').innerHTML='<span>'+msg+' Son estimaciones del modelo con sectores de 32 B y 320 GB/s (la T4); una GPU real tiene cachés que atenúan algo el caso disperso.</span>';
+  }
+  ['pat','w','s','o'].forEach(k=>$(k).addEventListener('input',()=>{if(k==='pat')semilla=11;dibujar();}));
+  $('otra').addEventListener('click',()=>{if($('pat').value!=='azar')$('pat').value='azar';dibujar();});
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="09-lab-1"]');
+  const $=id=>raiz.querySelector('#c9a-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const AN=1920,AL=1080;
+  const CODIGO=
+'struct Params {\n  ancho: u32,\n  alto: u32,\n  r: u32,\n  relleno: u32,\n}\n'+
+'@group(0) @binding(0) var<storage, read> ent: array<f32>;\n'+
+'@group(0) @binding(1) var<storage, read_write> sal: array<f32>;\n'+
+'@group(0) @binding(2) var<uniform> p: Params;\n\n'+
+'@compute @workgroup_size(16, 16)\n'+
+'fn desenfocar(@builtin(global_invocation_id) id: vec3<u32>) {\n'+
+'  if (id.x >= p.ancho || id.y >= p.alto) {\n    return;\n  }\n'+
+'  let r = i32(p.r);\n  let x = i32(id.x);\n  let y = i32(id.y);\n  var suma = 0.0;\n'+
+'  for (var dy = -r; dy <= r; dy++) {\n'+
+'    let yy = clamp(y + dy, 0, i32(p.alto) - 1);\n'+
+'    for (var dx = -r; dx <= r; dx++) {\n'+
+'      let xx = clamp(x + dx, 0, i32(p.ancho) - 1);\n'+
+'      suma += ent[u32(yy) * p.ancho + u32(xx)];\n    }\n  }\n'+
+'  let ventana = f32((2 * r + 1) * (2 * r + 1));\n'+
+'  sal[id.y * p.ancho + id.x] = suma / ventana;\n}\n';
+  const JS=
+'function desenfocar(ent, sal, ancho, alto, r) {\n'+
+'  const escala = 1 / ((2 * r + 1) * (2 * r + 1));\n'+
+'  const lim = (v, hi) => v < 0 ? 0 : (v > hi ? hi : v);\n'+
+'  for (let y = 0; y < alto; y++)\n    for (let x = 0; x < ancho; x++) {\n'+
+'      let suma = 0;\n'+
+'      for (let dy = -r; dy <= r; dy++) {\n'+
+'        const fila = lim(y + dy, alto - 1) * ancho;\n'+
+'        for (let dx = -r; dx <= r; dx++)\n          suma += ent[fila + lim(x + dx, ancho - 1)];\n      }\n'+
+'      sal[y * ancho + x] = suma * escala;\n    }\n}\n';
+  $('js').textContent=JS;
+  /* La foto del curso: tablero de 64 px más un degradado (igual que foto_sintetica en C) */
+  const foto=new Float32Array(AN*AL);
+  for(let y=0;y<AL;y++)for(let x=0;x<AN;x++){const t=((((x/64)|0)+((y/64)|0))%2)?1:0;foto[y*AN+x]=Math.fround(0.7*t+0.3*x/AN);}
+  function pintar(cv,datos){
+    const ctx=cv.getContext('2d'),im=ctx.createImageData(AN,AL),d=im.data;
+    for(let i=0;i<AN*AL;i++){let v=datos[i]*255;v=v<0?0:(v>255?255:v);const o=4*i;d[o]=d[o+1]=d[o+2]=v;d[o+3]=255;}
+    ctx.putImageData(im,0,0);
+  }
+  function cpuDesenfocar(ent,sal,ancho,alto,r){
+    const escala=1/((2*r+1)*(2*r+1)),lim=(v,hi)=>v<0?0:(v>hi?hi:v);
+    for(let y=0;y<alto;y++)for(let x=0;x<ancho;x++){let s=0;
+      for(let dy=-r;dy<=r;dy++){const f=lim(y+dy,alto-1)*ancho;for(let dx=-r;dx<=r;dx++)s+=ent[f+lim(x+dx,ancho-1)];}
+      sal[y*ancho+x]=s*escala;}
+  }
+  function pixelCPU(x,y,r){let s=0;for(let dy=-r;dy<=r;dy++){const yy=Math.min(Math.max(y+dy,0),AL-1);for(let dx=-r;dx<=r;dx++){const xx=Math.min(Math.max(x+dx,0),AN-1);s+=foto[yy*AN+xx];}}return s/((2*r+1)*(2*r+1));}
+  /* El tamaño del grupo sale del texto del kernel */
+  function tamGrupo(src){const m=/@workgroup_size\(\s*(\d+)\s*(?:,\s*(\d+))?\s*(?:,\s*(\d+))?\s*\)/.exec(src);return m?[+m[1],+(m[2]||1),+(m[3]||1)]:null;}
+  function ponerGrupo(wx,wy){$('cod').value=$('cod').value.replace(/@workgroup_size\([^)]*\)/,'@workgroup_size('+wx+', '+wy+')');}
+
+  let gpu=null,adaptador='',limites={maxInv:256,maxX:256,maxY:256,maxStore:16384},ocupado=false,pendiente=false;
+  async function iniciarGPU(){
+    try{
+      if(!navigator.gpu)return 'este navegador no ofrece <code>navigator.gpu</code>';
+      const ad=await navigator.gpu.requestAdapter();
+      if(!ad)return '<code>requestAdapter()</code> no devolvió ninguna GPU';
+      const dev=await ad.requestDevice();
+      let info={};try{info=ad.info||(ad.requestAdapterInfo?await ad.requestAdapterInfo():{})||{};}catch(e){}
+      adaptador=[info.vendor,info.architecture,info.device,info.description].filter(Boolean).join(' · ')||'adaptador sin nombre';
+      limites={maxInv:dev.limits.maxComputeInvocationsPerWorkgroup,maxX:dev.limits.maxComputeWorkgroupSizeX,maxY:dev.limits.maxComputeWorkgroupSizeY,maxStore:dev.limits.maxComputeWorkgroupStorageSize};
+      dev.lost.then(()=>{gpu=null;}).catch(()=>{});
+      gpu=dev;return null;
+    }catch(e){return 'WebGPU falló al iniciarse: '+String(e&&e.message||e).slice(0,100);}
+  }
+  const espera=ms=>new Promise(r=>setTimeout(r,ms));
+
+  function tabla(g,wx,wy,r){
+    const inv=wx*wy,gx=Math.ceil(AN/wx),gy=Math.ceil(AL/wy),tot=gx*gy,hilos=tot*inv,sob=hilos-AN*AL;
+    const flop=AN*AL*Math.pow(2*r+1,2);
+    $('t').innerHTML=
+      '<tr><th>Grupo de trabajo</th><td>'+wx+' × '+wy+' = '+nf(inv,0)+' invocaciones ('+nf(Math.ceil(inv/32),0)+' <i>warps</i> de 32)</td></tr>'+
+      '<tr><th>Malla (grupos)</th><td>'+gx+' × '+gy+' = '+nf(tot,0)+' grupos</td></tr>'+
+      '<tr><th>Invocaciones lanzadas</th><td>'+nf(hilos,0)+' ('+nf(sob,0)+' sobrantes que salen por el <code>if</code>)</td></tr>'+
+      '<tr><th>Trabajo del filtro</th><td>'+nf(flop/1e6,1)+' MFLOP con r = '+r+' (ventana '+(2*r+1)+' × '+(2*r+1)+')</td></tr>'+
+      '<tr><th>Límite por omisión</th><td>'+nf(limites.maxInv,0)+' invocaciones por grupo'+(gpu?' (en tu GPU)':' (el de la especificación)')+'</td></tr>';
+    return {inv,gx,gy,tot,sob,flop};
+  }
+
+  async function ejecutar(){
+    if(ocupado){pendiente=true;return;}
+    ocupado=true;
+    try{
+      $('err').textContent='';
+      const r=+$('r').value,src=$('cod').value,tg=tamGrupo(src);
+      $('r-o').textContent=r;
+      if(!tg){$('err').textContent='No encuentro @workgroup_size(...) en el código.';$('out').innerHTML='<span>Falta la línea <code>@workgroup_size</code>: sin ella no hay grupo de trabajo.</span>';return;}
+      const [wx,wy,wz]=tg,t=tabla(gpu,wx,wy,r);
+      if(wx*wy*wz>limites.maxInv||wx>limites.maxX||wy>limites.maxY){
+        $('out').innerHTML='<span>Un grupo de '+wx+' × '+wy+' = '+nf(wx*wy*wz,0)+' invocaciones pasa del límite de '+nf(limites.maxInv,0)+' (<code>maxComputeInvocationsPerWorkgroup</code>): WebGPU rechazaría la <em>pipeline</em>. No se ejecuta nada; elige un grupo de 256 o menos.</span>';
+        return;}
+      const salida=new Float32Array(AN*AL);
+      if(!gpu){
+        const t0=performance.now();cpuDesenfocar(foto,salida,AN,AL,r);const ms=performance.now()-t0;
+        pintar($('c1'),salida);$('cap').textContent='Resultado (CPU, JavaScript)';
+        $('out').innerHTML='<span><b>Sin WebGPU: el resultado lo calculó la CPU en JavaScript.</b> El filtro de radio '+r+' tardó '+(ms>0.05?nf(ms,1)+' ms en este navegador ('+nf(t.flop/ms/1e6,2)+' GFLOP/s)':'menos de 1 décima de milisegundo según el reloj de este navegador (que aquí no avanzó)')+'; el de C de un hilo tardó unos 160 ms con r = 4 en el equipo de referencia. El código WGSL de arriba se muestra, pero aquí no se compila ni se ejecuta: editarlo no cambia el resultado, y el tamaño del grupo solo cambia la cuenta de la tabla. Con WebGPU verías, además, el tiempo de subir la foto, de calcular y de traerla de vuelta. El tiempo depende de tu equipo.</span>';
+        return;}
+      const dev=gpu,U=GPUBufferUsage,M=GPUMapMode;
+      const mod=dev.createShaderModule({code:src});
+      const info=await mod.getCompilationInfo();
+      const errs=info.messages.filter(m=>m.type==='error');
+      if(errs.length){
+        $('err').textContent=errs.slice(0,4).map(m=>'línea '+m.lineNum+', columna '+m.linePos+': '+m.message).join('\n');
+        $('out').innerHTML='<span>El compilador de WGSL rechazó el código (errores arriba). Corrígelo y vuelve a ejecutar.</span>';return;}
+      const mf=/@compute[\s\S]*?fn\s+(\w+)/.exec(src),entrada=mf?mf[1]:'desenfocar';
+      dev.pushErrorScope('validation');
+      let pipe=null;
+      try{pipe=await dev.createComputePipelineAsync({layout:'auto',compute:{module:mod,entryPoint:entrada}});}catch(e){pipe=null;$('err').textContent=String(e&&e.message||e).slice(0,300);}
+      const ev=await dev.popErrorScope();
+      if(!pipe||ev){if(ev)$('err').textContent=String(ev.message).slice(0,300);$('out').innerHTML='<span>No se pudo crear la <em>pipeline</em> (detalle arriba). Revisa que la entrada se llame como la función y que use los tres <code>@binding</code>.</span>';return;}
+      const bytes=AN*AL*4;
+      const bIn=dev.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_DST}),bOut=dev.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_SRC}),
+            bLee=dev.createBuffer({size:bytes,usage:U.MAP_READ|U.COPY_DST}),bPar=dev.createBuffer({size:16,usage:U.UNIFORM|U.COPY_DST});
+      dev.queue.writeBuffer(bPar,0,new Uint32Array([AN,AL,r,0]));
+      const bg=dev.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bIn}},{binding:1,resource:{buffer:bOut}},{binding:2,resource:{buffer:bPar}}]});
+      /* 1. subir la foto */
+      let t0=performance.now();dev.queue.writeBuffer(bIn,0,foto);await dev.queue.onSubmittedWorkDone();const tSubir=performance.now()-t0;
+      const lanzar=n=>{const enc=dev.createCommandEncoder();for(let i=0;i<n;i++){const p=enc.beginComputePass();p.setPipeline(pipe);p.setBindGroup(0,bg);p.dispatchWorkgroups(t.gx,t.gy);p.end();}dev.queue.submit([enc.finish()]);return dev.queue.onSubmittedWorkDone();};
+      /* 2. calcular: una pasada de calentamiento y la media de 10 */
+      dev.pushErrorScope('validation');
+      await lanzar(1);t0=performance.now();await lanzar(10);const tCalc=(performance.now()-t0)/10;
+      const ev2=await dev.popErrorScope();
+      if(ev2){$('err').textContent=String(ev2.message).slice(0,300);$('out').innerHTML='<span>La GPU rechazó el lanzamiento (detalle arriba).</span>';bIn.destroy();bOut.destroy();bLee.destroy();bPar.destroy();return;}
+      /* 3. traer el resultado */
+      t0=performance.now();
+      const enc=dev.createCommandEncoder();enc.copyBufferToBuffer(bOut,0,bLee,0,bytes);dev.queue.submit([enc.finish()]);
+      await bLee.mapAsync(M.READ);salida.set(new Float32Array(bLee.getMappedRange()));bLee.unmap();const tTraer=performance.now()-t0;
+      bIn.destroy();bOut.destroy();bLee.destroy();bPar.destroy();
+      pintar($('c1'),salida);$('cap').textContent='Resultado (GPU, WebGPU)';
+      let dmax=0;for(let k=0;k<200;k++){const x=(k*977+13)%AN,y=(k*389+7)%AL;dmax=Math.max(dmax,Math.abs(salida[y*AN+x]-pixelCPU(x,y,r)));}
+      const bien=dmax<1e-4;
+      const tot=tSubir+tCalc+tTraer;
+      $('out').innerHTML='<span><b>WebGPU en '+adaptador+'.</b> Subir la foto (8,3 MB): '+nf(tSubir,1)+' ms. Calcular (media de 10 lanzamientos): '+nf(tCalc,2)+' ms, '+nf(t.flop/tCalc/1e6,1)+' GFLOP/s. Traer el resultado: '+nf(tTraer,1)+' ms. Del total de '+nf(tot,1)+' ms, el cálculo es el '+nf(100*tCalc/tot,0)+' %. '+
+        (bien?'El resultado coincide con el de la CPU en 200 píxeles de prueba (diferencia máxima '+dmax.toExponential(1).replace('.',',')+').':'<b>El resultado NO coincide con el de la CPU</b> en los píxeles de prueba (diferencia máxima '+nf(dmax,3)+'): tu código calcula otra cosa.')+
+        ' Cambia el tamaño del grupo y repite; mide más de una vez, porque el tiempo depende de tu equipo y varía entre ejecuciones (la primera incluye trabajo de arranque).</span>';
+    }catch(e){
+      $('err').textContent='Error inesperado: '+String(e&&e.message||e).slice(0,200);
+      $('out').innerHTML='<span>Algo falló al ejecutar; el laboratorio sigue disponible. Pulsa «Restaurar el código» y vuelve a probar.</span>';
+    }finally{
+      ocupado=false;if(pendiente){pendiente=false;ejecutar();}
+    }
+  }
+  $('cod').value=CODIGO;
+  pintar($('c0'),foto);
+  $('r').addEventListener('input',()=>{$('r-o').textContent=$('r').value;});
+  $('r').addEventListener('change',ejecutar);
+  $('wg').addEventListener('change',()=>{const [a,b]=$('wg').value.split(',');ponerGrupo(a,b);ejecutar();});
+  $('run').addEventListener('click',ejecutar);
+  $('reset').addEventListener('click',()=>{$('cod').value=CODIGO;$('wg').value='16,16';ejecutar();});
+  tabla(null,16,16,4);
+  iniciarGPU().then(async motivo=>{
+    const m=$('modo');
+    if(gpu){m.className='c9a-modo gpu';m.textContent='WebGPU disponible: '+adaptador+'. El kernel se compila y corre en tu GPU.';}
+    else{m.className='c9a-modo cpu';m.innerHTML='Sin WebGPU: '+motivo+'. El laboratorio corre el equivalente en JavaScript sobre la CPU y muestra el código WGSL sin ejecutarlo.';}
+    await espera(50);ejecutar();
+  }).catch(()=>{});
+})();
+</script>
+</body>
+</html>

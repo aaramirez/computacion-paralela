@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SIMD · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="simd">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 06 DE 12</span><h1>SIMD: una instrucción, muchos datos</h1><p class="lede">Cada núcleo del equipo de referencia puede sumar 8 números float con una sola instrucción, pero el filtro de desenfoque que tarda 160 ms suma de uno en uno. Este capítulo recorre el otro nivel de paralelismo, el que vive dentro de cada núcleo: los registros vectoriales, las extensiones SSE, AVX y NEON, cuándo el compilador vectoriza solo y cómo leer su informe cuando no lo logra, los intrínsecos para hacerlo a mano, el orden de los datos en memoria y los condicionales sin saltos. El filtro pasa de 160 ms a 10 ms con una reescritura que el compilador sí entiende, y a 5,7 ms con intrínsecos.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Un registro con 4, 8 o 16 números a la vez</h2><div class="prose"><p>El capítulo 5 repartió el filtro entre los núcleos. Cada núcleo, sin embargo, usa una fracción mínima de lo que puede hacer: calcula <b>un</b> píxel por instrucción. Dentro de cada núcleo hay otro nivel de paralelismo, y es el que cierra la brecha entre el pico de 435,2 <b>GFLOP/s</b> (<i>giga floating-point operations per second</i>, mil millones de operaciones de punto flotante por segundo) del equipo de referencia y el 1 GFLOP/s con que arrancó el filtro.</p></div><div class="analogia"><b>Imagínalo así</b><p>Un cortador de galletas con ocho moldes en una sola placa: una presión corta ocho galletas, no una. Pero hay condiciones: la masa debe estar extendida en una fila, los ocho moldes cortan la misma forma, y las ocho galletas se sacan juntas. Si la masa está desordenada, o si cada galleta necesita una forma distinta, la placa de ocho no ayuda. Así es una instrucción vectorial.</p></div><div class="prose"><p><b>SIMD</b> (<i>Single Instruction, Multiple Data</i>, una instrucción, varios datos) es la categoría de la taxonomía de Flynn del <a href="01-por-que-paralelo.html">capítulo 1</a> que aplica una misma operación a varios datos a la vez. Los procesadores la ofrecen con <b>registros vectoriales</b> (<i>vector registers</i>), más anchos que los normales: un registro de 256 bits guarda 8 números <code>float</code> de 32 bits, 4 <code>double</code> de 64 o 32 bytes. Cada posición de un registro se llama <b>carril</b> (<i>lane</i>), y una instrucción como <code>vaddps ymm0, ymm1, ymm2</code> suma los 8 carriles de <code>ymm1</code> con los 8 de <code>ymm2</code> y deja los 8 resultados en <code>ymm0</code>, en el tiempo de una suma.</p></div><figure class="fig fig-esquema" id="06-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 430" style="min-width:720px" role="img" aria-label="Registros escalar y vectoriales. Un registro escalar guarda 1 número de 32 bits. Un registro XMM de SSE tiene 128 bits: 4 números float. Un registro YMM de AVX tiene 256 bits: 8 floats. Un registro ZMM de AVX-512 tiene 512 bits: 16 floats. Debajo, la instrucción vaddps ymm0, ymm1, ymm2 suma ocho pares de números a la vez: a0 más b0 da c0, hasta a7 más b7 da c7, en una sola instrucción." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d1-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d1-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d1-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d1-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d1-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">UN REGISTRO CON VARIOS NÚMEROS: CARRILES</text>
+<text x="140" y="64" class="t t-s t-b" text-anchor="end">escalar</text>
+<rect x="150" y="44" width="28" height="30" rx="3" class="c-fis"/>
+<text x="190" y="64" class="t t-s t-m" text-anchor="start">1 float (32 bits)</text>
+<text x="140" y="104" class="t t-s t-b" text-anchor="end">XMM · SSE</text>
+<rect x="150" y="84" width="28" height="30" rx="3" class="c-red"/>
+<rect x="180" y="84" width="28" height="30" rx="3" class="c-red"/>
+<rect x="210" y="84" width="28" height="30" rx="3" class="c-red"/>
+<rect x="240" y="84" width="28" height="30" rx="3" class="c-red"/>
+<text x="280" y="104" class="t t-s t-m" text-anchor="start">4 floats (128 bits)</text>
+<text x="140" y="144" class="t t-s t-b" text-anchor="end">YMM · AVX, AVX2</text>
+<rect x="150" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="180" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="210" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="240" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="270" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="300" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="330" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<rect x="360" y="124" width="28" height="30" rx="3" class="c-enl"/>
+<text x="400" y="144" class="t t-s t-m" text-anchor="start">8 floats (256 bits)</text>
+<text x="140" y="184" class="t t-s t-b" text-anchor="end">ZMM · AVX-512</text>
+<rect x="150" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="180" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="210" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="240" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="270" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="300" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="330" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="360" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="390" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="420" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="450" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="480" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="510" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="540" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="570" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<rect x="600" y="164" width="28" height="30" rx="3" class="c-tra"/>
+<text x="640" y="184" class="t t-s t-m" text-anchor="start">16 floats (512 bits)</text>
+<text x="20" y="232" class="t t-b t-mono" text-anchor="start">vaddps ymm0, ymm1, ymm2   (una instrucción, 8 sumas)</text>
+<text x="140" y="276" class="t t-s t-b t-mono" text-anchor="end">ymm1 = a</text>
+<rect x="150" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="170" y="275" class="t t-s t-mono" text-anchor="middle">a0</text>
+<rect x="196" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="216" y="275" class="t t-s t-mono" text-anchor="middle">a1</text>
+<rect x="242" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="262" y="275" class="t t-s t-mono" text-anchor="middle">a2</text>
+<rect x="288" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="308" y="275" class="t t-s t-mono" text-anchor="middle">a3</text>
+<rect x="334" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="354" y="275" class="t t-s t-mono" text-anchor="middle">a4</text>
+<rect x="380" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="400" y="275" class="t t-s t-mono" text-anchor="middle">a5</text>
+<rect x="426" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="446" y="275" class="t t-s t-mono" text-anchor="middle">a6</text>
+<rect x="472" y="254" width="40" height="32" rx="3" class="c-red"/>
+<text x="492" y="275" class="t t-s t-mono" text-anchor="middle">a7</text>
+<text x="140" y="338" class="t t-s t-b t-mono" text-anchor="end">ymm2 = b</text>
+<rect x="150" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="170" y="337" class="t t-s t-mono" text-anchor="middle">b0</text>
+<rect x="196" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="216" y="337" class="t t-s t-mono" text-anchor="middle">b1</text>
+<rect x="242" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="262" y="337" class="t t-s t-mono" text-anchor="middle">b2</text>
+<rect x="288" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="308" y="337" class="t t-s t-mono" text-anchor="middle">b3</text>
+<rect x="334" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="354" y="337" class="t t-s t-mono" text-anchor="middle">b4</text>
+<rect x="380" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="400" y="337" class="t t-s t-mono" text-anchor="middle">b5</text>
+<rect x="426" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="446" y="337" class="t t-s t-mono" text-anchor="middle">b6</text>
+<rect x="472" y="316" width="40" height="32" rx="3" class="c-red"/>
+<text x="492" y="337" class="t t-s t-mono" text-anchor="middle">b7</text>
+<text x="140" y="400" class="t t-s t-b t-mono" text-anchor="end">ymm0 = c</text>
+<rect x="150" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="170" y="399" class="t t-s t-mono" text-anchor="middle">c0</text>
+<rect x="196" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="216" y="399" class="t t-s t-mono" text-anchor="middle">c1</text>
+<rect x="242" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="262" y="399" class="t t-s t-mono" text-anchor="middle">c2</text>
+<rect x="288" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="308" y="399" class="t t-s t-mono" text-anchor="middle">c3</text>
+<rect x="334" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="354" y="399" class="t t-s t-mono" text-anchor="middle">c4</text>
+<rect x="380" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="400" y="399" class="t t-s t-mono" text-anchor="middle">c5</text>
+<rect x="426" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="446" y="399" class="t t-s t-mono" text-anchor="middle">c6</text>
+<rect x="472" y="378" width="40" height="32" rx="3" class="c-enl"/>
+<text x="492" y="399" class="t t-s t-mono" text-anchor="middle">c7</text>
+<text x="70" y="302" class="t t-b" text-anchor="middle" style="font-size:20px">+</text>
+<text x="70" y="364" class="t t-b" text-anchor="middle" style="font-size:20px">=</text>
+<text x="528" y="399" class="t t-s t-m" text-anchor="start">c_j = a_j + b_j, a la vez</text>
+<text x="528" y="337" class="t t-s t-m" text-anchor="start">cada columna es un carril</text>
+</svg></div><figcaption><b>Registros escalares y vectoriales.</b> Arriba: un registro escalar guarda 1 <code>float</code>; un registro XMM de SSE (128 bits), 4; uno YMM de AVX (256 bits), 8, y uno ZMM de AVX-512 (512 bits), 16 (XMM, YMM y ZMM son solo los nombres que Intel dio a los registros de 128, 256 y 512 bits). Abajo: la instrucción <code>vaddps ymm0, ymm1, ymm2</code>. Las ocho columnas son los carriles: cada una suma un elemento de a con uno de b, de modo que c₀ = a₀ + b₀, hasta c₇ = a₇ + b₇, todos en la misma instrucción.</figcaption></figure><div class="prose"><p>Esto explica el pico del equipo de referencia. Cada núcleo del Core i7-6700 tiene 2 unidades de <b>multiplicar y sumar fusionado</b> (<b>FMA</b>, <i>Fused Multiply-Add</i>: calcula <i>a</i> × <i>b</i> + <i>c</i> en una instrucción y con un solo redondeo, así que cuenta como 2 <b>FLOP</b>, <i>floating-point operations</i>), y cada una opera sobre 8 carriles de 32 bits: 2 unidades × 8 carriles × 2 FLOP = <b>32 FLOP por ciclo</b> en precisión simple (FP32, el <code>float</code> de 32 bits), que a 3,4 GHz dan 108,8 GFLOP/s por núcleo y 435,2 GFLOP/s en los 4. El mismo núcleo con instrucciones escalares hace 2 FMA de 1 carril: 4 FLOP por ciclo, 13,6 GFLOP/s. La diferencia es un factor de 8, el número de carriles: un programa que no usa los vectores renuncia al 87 % del procesador, por mucho que use los 4 núcleos.</p><p>Además de sumar y multiplicar, las instrucciones vectoriales cargan y guardan 8 números consecutivos, comparan (con un resultado que es una <b>máscara</b>, <i>mask</i>: un registro con un bit por carril, la sección 6), hacen operaciones lógicas, convierten entre tipos y <b>reordenan</b> carriles (<i>shuffles</i>). Una carga vectorial es la mejor que hay cuando los datos están juntos en memoria; cuando no lo están, el trabajo de juntarlos se come la ganancia. Ese es el hilo de todo el capítulo: los datos ordenados son los que se vectorizan. Y hay una ventaja que no es de velocidad: una instrucción vectorial gasta casi lo mismo de energía en leer, decodificar y controlar que una escalar, así que 8 operaciones por instrucción son también 8 veces menos energía de control por operación.</p></div></section>
+<section><h2>SSE, AVX-512, NEON y SVE: la evolución de las extensiones</h2><div class="prose"><p>Los registros más anchos llegaron por generaciones, cada una con su familia de instrucciones y un nombre:</p></div><figure class="fig fig-comparacion" id="06-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Línea de tiempo de las extensiones vectoriales. MMX, 1997, 64 bits, enteros. SSE, 1999, 128 bits, 4 floats. SSE2, 2000, 128 bits, con doubles y enteros. AVX, 2011, 256 bits, 8 floats. AVX2 y FMA, 2013, 256 bits con fusión de multiplicar y sumar. AVX-512, 2016, 512 bits, 16 floats y registros de máscara. NEON en ARM, 128 bits, 4 floats. SVE de ARM, anunciada en 2016, longitud de vector variable de 128 a 2048 bits. RISC-V Vector 1.0, ratificada en 2021, longitud variable." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d2-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d2-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d2-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">EXTENSIONES VECTORIALES: CUÁNTOS FLOATS POR INSTRUCCIÓN</text>
+<text x="20" y="42" class="t t-s t-m" text-anchor="start">extensión</text>
+<text x="160" y="42" class="t t-s t-m" text-anchor="start">año</text>
+<text x="230" y="42" class="t t-s t-m" text-anchor="start">carriles de 32 bits</text>
+<text x="20" y="70" class="t t-b" text-anchor="start">MMX</text>
+<text x="160" y="70" class="t t-mono t-m" text-anchor="start">1997</text>
+<rect x="230" y="52" width="15" height="28" rx="2" class="c-fis"/>
+<rect x="247" y="52" width="15" height="28" rx="2" class="c-fis"/>
+<text x="272" y="70" class="t t-s t-b t-mono" text-anchor="start">2</text>
+<text x="542" y="70" class="t t-s" text-anchor="start">64 bits, solo enteros (2 de 32 bits)</text>
+<text x="20" y="114" class="t t-b" text-anchor="start">SSE</text>
+<text x="160" y="114" class="t t-mono t-m" text-anchor="start">1999</text>
+<rect x="230" y="96" width="15" height="28" rx="2" class="c-red"/>
+<rect x="247" y="96" width="15" height="28" rx="2" class="c-red"/>
+<rect x="264" y="96" width="15" height="28" rx="2" class="c-red"/>
+<rect x="281" y="96" width="15" height="28" rx="2" class="c-red"/>
+<text x="306" y="114" class="t t-s t-b t-mono" text-anchor="start">4</text>
+<text x="542" y="114" class="t t-s" text-anchor="start">128 bits, 4 floats: llega XMM</text>
+<text x="20" y="158" class="t t-b" text-anchor="start">SSE2</text>
+<text x="160" y="158" class="t t-mono t-m" text-anchor="start">2000</text>
+<rect x="230" y="140" width="15" height="28" rx="2" class="c-red"/>
+<rect x="247" y="140" width="15" height="28" rx="2" class="c-red"/>
+<rect x="264" y="140" width="15" height="28" rx="2" class="c-red"/>
+<rect x="281" y="140" width="15" height="28" rx="2" class="c-red"/>
+<text x="306" y="158" class="t t-s t-b t-mono" text-anchor="start">4</text>
+<text x="542" y="158" class="t t-s" text-anchor="start">128 bits, también doubles y enteros: la base de x86-64</text>
+<text x="20" y="202" class="t t-b" text-anchor="start">AVX</text>
+<text x="160" y="202" class="t t-mono t-m" text-anchor="start">2011</text>
+<rect x="230" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="247" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="264" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="281" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="298" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="315" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="332" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="349" y="184" width="15" height="28" rx="2" class="c-enl"/>
+<text x="374" y="202" class="t t-s t-b t-mono" text-anchor="start">8</text>
+<text x="542" y="202" class="t t-s" text-anchor="start">256 bits, 8 floats: llega YMM</text>
+<text x="20" y="246" class="t t-b" text-anchor="start">AVX2 + FMA</text>
+<text x="160" y="246" class="t t-mono t-m" text-anchor="start">2013</text>
+<rect x="230" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="247" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="264" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="281" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="298" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="315" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="332" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<rect x="349" y="228" width="15" height="28" rx="2" class="c-enl"/>
+<text x="374" y="246" class="t t-s t-b t-mono" text-anchor="start">8</text>
+<text x="542" y="246" class="t t-s" text-anchor="start">256 bits, enteros anchos y multiplicar-sumar fusionado</text>
+<text x="20" y="290" class="t t-b" text-anchor="start">AVX-512</text>
+<text x="160" y="290" class="t t-mono t-m" text-anchor="start">2016</text>
+<rect x="230" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="247" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="264" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="281" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="298" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="315" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="332" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="349" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="366" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="383" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="400" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="417" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="434" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="451" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="468" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<rect x="485" y="272" width="15" height="28" rx="2" class="c-tra"/>
+<text x="510" y="290" class="t t-s t-b t-mono" text-anchor="start">16</text>
+<text x="542" y="290" class="t t-s" text-anchor="start">512 bits, 16 floats, registros de máscara</text>
+<text x="20" y="334" class="t t-b" text-anchor="start">NEON · Arm</text>
+<text x="160" y="334" class="t t-mono t-m" text-anchor="start">ARMv7</text>
+<rect x="230" y="316" width="15" height="28" rx="2" class="c-apl"/>
+<rect x="247" y="316" width="15" height="28" rx="2" class="c-apl"/>
+<rect x="264" y="316" width="15" height="28" rx="2" class="c-apl"/>
+<rect x="281" y="316" width="15" height="28" rx="2" class="c-apl"/>
+<text x="306" y="334" class="t t-s t-b t-mono" text-anchor="start">4</text>
+<text x="542" y="334" class="t t-s" text-anchor="start">128 bits, 4 floats; en todo ARMv8</text>
+<text x="20" y="378" class="t t-b" text-anchor="start">SVE · Arm</text>
+<text x="160" y="378" class="t t-mono t-m" text-anchor="start">2016</text>
+<rect x="230" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="247" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="264" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="281" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="298" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="315" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="332" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="349" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="366" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="383" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="400" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="417" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="434" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="451" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="468" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="485" y="360" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<text x="506" y="378" class="t t-b" text-anchor="start">→</text>
+<text x="542" y="378" class="t t-s" text-anchor="start">longitud variable: 128 a 2.048 bits, el mismo código sirve</text>
+<text x="20" y="422" class="t t-b" text-anchor="start">RVV 1.0 · RISC-V</text>
+<text x="160" y="422" class="t t-mono t-m" text-anchor="start">2021</text>
+<rect x="230" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="247" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="264" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="281" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="298" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="315" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="332" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="349" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="366" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="383" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="400" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="417" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="434" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="451" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="468" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<rect x="485" y="404" width="15" height="28" rx="2" class="c-apl" style="opacity:.55"/>
+<text x="506" y="422" class="t t-b" text-anchor="start">→</text>
+<text x="542" y="422" class="t t-s" text-anchor="start">longitud variable, ratificado en 2021</text>
+</svg></div><figcaption><b>Las extensiones vectoriales y su ancho.</b> Cada fila es una extensión, con su año y los carriles de 32 bits que caben en su registro. MMX (1997, solo enteros), SSE (1999, 128 bits, 4 <code>float</code>), SSE2 (2000, <code>double</code> y enteros), AVX (2011, 256 bits, 8 <code>float</code>), AVX2 (<i>Advanced Vector Extensions 2</i>) y FMA (2013), AVX-512 (2016, 16 <code>float</code> y máscaras). En ARM (<i>Advanced RISC Machines</i>), NEON (128 bits) y SVE (longitud variable, de 128 a 2.048 bits); en RISC-V (<i>Reduced Instruction Set Computer Five</i>, el conjunto de instrucciones abierto), la extensión vectorial (RVV, <i>RISC-V Vector extension</i>, versión 1.0, 2021), también de longitud variable.</figcaption></figure><div class="prose"><ul><li><b>SSE</b> (<i>Streaming SIMD Extensions</i>, extensiones SIMD de flujo), de Intel en 1999 con el Pentium III, trajo registros de 128 bits (<code>XMM</code>) y operaciones sobre 4 <code>float</code>. <b>SSE2</b>, un año después, agregó <code>double</code> y enteros, y desde que AMD llevó x86 a 64 bits (x86-64) es obligatoria: es la base que cualquier compilador asume si no se le pide otra cosa.</li><li><b>AVX</b> (<i>Advanced Vector Extensions</i>, 2011) llevó los registros a 256 bits (<code>YMM</code>), y <b>AVX2</b> y <b>FMA</b> (Haswell, 2013) completaron los enteros anchos y el multiplicar-sumar fusionado. Es el nivel del equipo de referencia.</li><li><b>AVX-512</b> (2016, primero en los Xeon Phi y en los Xeon de servidor) usa registros de 512 bits (<code>ZMM</code>), 32 de ellos, y <b>registros de máscara</b> (<code>k0</code> a <code>k7</code>) que dejan activar o apagar cada carril de una operación. En los primeros procesadores que lo tuvieron, usar instrucciones de 512 bits bajaba la frecuencia del núcleo; Intel lo retiró de los procesadores de escritorio de generaciones posteriores, y AMD lo incorporó en su arquitectura Zen 4, de 2022.</li><li><b>NEON</b> es la extensión de 128 bits de ARM, presente desde ARMv7 y obligatoria en ARMv8: es lo que usan los teléfonos y los procesadores Apple de la serie M. <b>SVE</b> (<i>Scalable Vector Extension</i>, extensión vectorial escalable, anunciada en 2016) cambia la idea: el ancho del registro lo decide cada procesador, entre 128 y 2.048 bits, y el programa <b>no lo escribe</b>: usa <b>predicados</b> (<i>predicates</i>, registros de máscara) para decir cuántos carriles quedan por procesar, de modo que el mismo binario corre en un procesador de 256 bits (el Graviton 3, un procesador de servidor de Amazon Web Services) y en uno de 512 (el A64FX de Fujitsu, el de un supercomputador japonés). <b>RVV</b>, ratificada en 2021, sigue la misma filosofía.</li></ul><p>Hay una consecuencia práctica que sorprende a quien compila por primera vez: un compilador que apunta a x86-64 genérico emite solo SSE2 (4 carriles), aunque el procesador tenga AVX2 o AVX-512, porque el binario debe correr en cualquier equipo de la familia. Para usar los 8 carriles hay que pedirlo (<code>-mavx2</code>, o <code>-march=native</code>, que usa todo lo que tiene la máquina que compila), y el binario resultante falla con «instrucción ilegal» en un procesador más viejo. Las bibliotecas serias evitan el dilema con <b>despacho en tiempo de ejecución</b> (<i>runtime dispatch</i>): compilan varias versiones de cada función y eligen la mejor al arrancar según lo que informa el procesador. La biblioteca de C de Linux (glibc) lo hace para <code>memcpy</code> y <code>strlen</code>.</p></div></section>
+<section><h2>Autovectorización: cuándo el compilador la logra y cómo leer su informe</h2><div class="prose"><p>No hace falta escribir a mano para usar los vectores. La <b>autovectorización</b> (<i>auto-vectorization</i>) es la optimización con que el compilador reescribe un bucle escalar para que cada vuelta procese varios elementos. Está activa en Clang (el compilador de C del proyecto <b>LLVM</b>) desde <code>-O2</code> y en <b>GCC</b> (<i>GNU Compiler Collection</i>) desde <code>-O3</code> (y desde <code>-O2</code>, con criterios más prudentes, a partir de GCC 12). Para que ocurra, el bucle tiene que cumplir condiciones que el compilador comprueba una por una:</p><ol class="steps"><li><span>Que se sepa cuántas vueltas da (un contador que va de un valor a otro).</span></li><li><span>Que las iteraciones sean <b>independientes</b>: ninguna lee algo que otra escribe.</span></li><li><span>Que los accesos sean <b>consecutivos</b> (paso 1): <code>x[i]</code>, no <code>x[idx[i]]</code>.</span></li><li><span>Que los punteros no se solapen. Si el compilador no puede probarlo, inserta una comprobación en tiempo de ejecución, o se le promete con <code>restrict</code>.</span></li><li><span>Que no haya una <b>reducción de punto flotante</b> (una variable que acumula): sumar en otro orden cambia el resultado, y el compilador no tiene permiso de cambiarlo salvo que se lo des (<code>-ffast-math</code> o <code>#pragma omp simd reduction(+:s)</code>). Es la misma no asociatividad de la suma del capítulo 5.</span></li><li><span>Que el <b>modelo de costo</b> (<i>cost model</i>) diga que compensa: un bucle de 9 vueltas, o con mucho código de preparación, no gana nada.</span></li></ol></div><figure class="fig fig-esquema" id="06-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 560" style="min-width:720px" role="img" aria-label="Diagrama de decisión de la autovectorización de Clang. Un bucle for pasa seis preguntas. Si las iteraciones dependen una de otra, falla con el mensaje unsafe dependent memory operations, backward loop carried data dependence. Si los accesos no son consecutivos, por ejemplo x de idx de i, falla con cannot identify array bounds o usa lecturas dispersas. Si hay una suma de floats, falla con cannot prove it is safe to reorder floating-point operations, a menos que se permita con ffast-math. Si el modelo de costo no lo ve rentable, dice the cost-model indicates that vectorization is not beneficial. Si pasa todo, informa vectorized loop con el ancho de vectorización y el número de iteraciones entrelazadas." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d3-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d3-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">¿VECTORIZA EL COMPILADOR ESTE BUCLE?</text>
+<rect x="30" y="44" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="66" class="t t-s t-b" text-anchor="start">1. ¿Se sabe cuántas vueltas da?</text>
+<text x="42" y="86" class="t t-s t-mono t-m" text-anchor="start">while (x != fin) { ... }</text>
+<path d="M360 75.0L474 75.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="69" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="48" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="72" class="t t-s t-mono" text-anchor="start">no se puede contar el recorrido de antemano</text>
+<path d="M195.0 106L195.0 118" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+<rect x="30" y="120" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="142" class="t t-s t-b" text-anchor="start">2. ¿Las iteraciones son independientes?</text>
+<text x="42" y="162" class="t t-s t-mono t-m" text-anchor="start">y[i] = y[i-1] * 0.5f + 1.0f</text>
+<path d="M360 151.0L474 151.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="145" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="124" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="148" class="t t-s t-mono" text-anchor="start">unsafe dependent memory operations: Backward</text>
+<text x="490" y="164" class="t t-s t-mono" text-anchor="start">loop carried data dependence</text>
+<path d="M195.0 182L195.0 194" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+<rect x="30" y="196" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="218" class="t t-s t-b" text-anchor="start">3. ¿Los accesos son consecutivos?</text>
+<text x="42" y="238" class="t t-s t-mono t-m" text-anchor="start">y[i] = x[idx[i]]</text>
+<path d="M360 227.0L474 227.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="221" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="200" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="224" class="t t-s t-mono" text-anchor="start">cannot identify array bounds (lecturas</text>
+<text x="490" y="240" class="t t-s t-mono" text-anchor="start">dispersas)</text>
+<path d="M195.0 258L195.0 270" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+<rect x="30" y="272" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="294" class="t t-s t-b" text-anchor="start">4. ¿Los punteros pueden solaparse?</text>
+<text x="42" y="314" class="t t-s t-mono t-m" text-anchor="start">void f(float *x, float *y)</text>
+<path d="M360 303.0L474 303.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="297" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="276" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="300" class="t t-s t-mono" text-anchor="start">se agrega una comprobación en tiempo de</text>
+<text x="490" y="316" class="t t-s t-mono" text-anchor="start">ejecución o se pide restrict</text>
+<path d="M195.0 334L195.0 346" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+<rect x="30" y="348" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="370" class="t t-s t-b" text-anchor="start">5. ¿Hay una suma de floats en una variable?</text>
+<text x="42" y="390" class="t t-s t-mono t-m" text-anchor="start">s += x[i]</text>
+<path d="M360 379.0L474 379.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="373" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="352" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="376" class="t t-s t-mono" text-anchor="start">cannot prove it is safe to reorder</text>
+<text x="490" y="392" class="t t-s t-mono" text-anchor="start">floating-point operations</text>
+<path d="M195.0 410L195.0 422" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+<rect x="30" y="424" width="330" height="62" rx="8" class="caja"/>
+<text x="42" y="446" class="t t-s t-b" text-anchor="start">6. ¿El modelo de costo dice que conviene?</text>
+<text x="42" y="466" class="t t-s t-mono t-m" text-anchor="start">bucle de 9 vueltas</text>
+<path d="M360 455.0L474 455.0" class="ln s-apl" style="stroke-width:2" marker-end="url(#a06d3-apl)"/>
+<text x="420" y="449" class="t t-s k-apl t-b" text-anchor="middle">no</text>
+<rect x="480" y="428" width="360" height="54" rx="6" class="c-apl"/>
+<text x="490" y="452" class="t t-s t-mono" text-anchor="start">the cost-model indicates that vectorization</text>
+<text x="490" y="468" class="t t-s t-mono" text-anchor="start">is not beneficial</text>
+<rect x="30" y="494" width="330" height="40" rx="8" class="c-enl"/>
+<text x="42" y="511" class="t t-s t-b" text-anchor="start">sí a todo: vectorizado</text>
+<text x="42" y="526" class="t t-s t-mono" text-anchor="start">vectorization width: 8, interleaved count: 4</text>
+<path d="M195.0 480L195.0 492" class="ln s-enl" style="stroke-width:2" marker-end="url(#a06d3-enl)"/>
+</svg></div><figcaption><b>Las seis preguntas de la autovectorización.</b> Cada bucle baja por la columna de la izquierda. Si falla una pregunta, sale por la derecha con el mensaje que da Clang: una dependencia entre iteraciones (<code>y[i] = y[i-1] * ...</code>) da <i>Backward loop carried data dependence</i>; un acceso indirecto (<code>x[idx[i]]</code>), <i>cannot identify array bounds</i>; una suma de <code>float</code>, <i>cannot prove it is safe to reorder floating-point operations</i>; un bucle corto, <i>the cost-model indicates that vectorization is not beneficial</i>. Si pasa todo, informa <i>vectorized loop</i> con el ancho (carriles) y las iteraciones entrelazadas.</figcaption></figure><div class="prose"><p>Se le pide el informe al compilador (Clang, GCC o <b>MSVC</b>, el compilador de Microsoft Visual C++), y es el primer paso de cualquier optimización de vectores:</p><div class="tbl"><table><thead><tr><th>Compilador</th><th>Opciones del informe</th></tr></thead><tbody><tr><td>Clang</td><td><code>-O3 -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize</code></td></tr><tr><td>GCC</td><td><code>-O3 -fopt-info-vec-optimized -fopt-info-vec-missed</code></td></tr><tr><td>MSVC</td><td><code>/O2 /Qvec-report:2</code></td></tr></tbody></table></div><p>Veamos qué pasa con el filtro, en el equipo de referencia, con Clang 20 (invocado con <code>zig cc</code>, que compila por omisión para el procesador local: carriles de 8). El filtro del curso, con <code>limitar</code> en el bucle interno, <b>no vectoriza</b>, y el informe da dos razones apiladas. La primera, en el bucle de <code>dx</code>: <i>cannot prove it is safe to reorder floating-point operations</i>, porque <code>suma</code> es una reducción de <code>float</code>. La segunda es de fondo: aunque se permitiera reordenar, el índice <code>xx</code> que sale de <code>limitar(x + dx, 0, ancho - 1)</code> no avanza de uno en uno, y una carga vectorial necesita 8 elementos consecutivos. Con <code>-ffast-math</code> el compilador vectoriza ese bucle con <b>cargas dispersas</b> (<i>gather</i>, que lee 8 direcciones sueltas), y el filtro baja solo de 160 a 142 ms.</p><p>La salida es reescribir el programa para que cumpla las condiciones. Primero, <b>rellenar</b> la imagen: copiarla en otra de (1920 + 2r) × (1080 + 2r) píxeles con los bordes repetidos, de modo que <code>limitar</code> desaparece del bucle interno.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">void rellenar(const float *ent, float *pad, int ancho, int alto, int r) {</span>
+<span class="ln">    int pa = ancho + 2 * r;                          // ancho de la imagen rellenada</span>
+<span class="ln">    for (int y = 0; y &lt; alto + 2 * r; y++) {</span>
+<span class="ln">        int yy = limitar(y - r, 0, alto - 1);</span>
+<span class="ln">        for (int x = 0; x &lt; pa; x++)</span>
+<span class="ln">            pad[y * pa + x] = ent[yy * ancho + limitar(x - r, 0, ancho - 1)];</span>
+<span class="ln">    }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Con la imagen rellenada, el bucle interno suma 9 floats seguidos, sin saltos. Pero sigue siendo una reducción en una variable (<code>suma</code>): el informe repite la queja, y con <code>-ffast-math</code> vectoriza un bucle de 9 vueltas, que apenas llena un vector de 8 carriles. La idea decisiva es <b>cambiar el eje que se vectoriza</b>: en vez de que cada carril sume un trozo del mismo píxel, que cada carril calcule un píxel distinto, el siguiente en x. Se logra poniendo el bucle de <code>x</code> como el más interno, de modo que acumule en la fila de salida:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">void desenfocar_filas(const float *pad, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    int pa = ancho + 2 * r;</span>
+<span class="ln">    float escala = 1.0f / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++) {</span>
+<span class="ln">        float *fila_sal = sal + y * ancho;</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) fila_sal[x] = 0.0f;</span>
+<span class="ln">        for (int dy = 0; dy &lt;= 2 * r; dy++)</span>
+<span class="ln">            for (int dx = 0; dx &lt;= 2 * r; dx++) {</span>
+<span class="ln">                const float *fila = pad + (y + dy) * pa + dx;</span>
+<span class="ln">                for (int x = 0; x &lt; ancho; x++)     // este bucle sí vectoriza</span>
+<span class="ln">                    fila_sal[x] += fila[x];</span>
+<span class="ln">            }</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) fila_sal[x] *= escala;</span>
+<span class="ln">    }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El bucle interno ya cumple todo: 1.920 vueltas, cada una independiente, accesos consecutivos y sin reducción (cada <code>fila_sal[x]</code> es una suma distinta). Clang informa <code>vectorized loop (vectorization width: 8, interleaved count: 4)</code>: 8 carriles, y 4 vectores en vuelo a la vez. El resultado es el mismo, bit a bit, porque cada píxel suma sus 81 valores en el mismo orden que antes. Mejor de 9 corridas, radio 4, un solo hilo, en el equipo de referencia:</p><div class="tbl"><table><thead><tr><th>Versión</th><th>Tiempo</th><th>GFLOP/s</th><th>Contra el original</th></tr></thead><tbody><tr><td>Original (con <code>limitar</code>)</td><td>160,5 ms</td><td>1,05</td><td>1,0×</td></tr><tr><td>Relleno, suma en una variable</td><td>107 ms</td><td>1,57</td><td>1,5×</td></tr><tr><td>Por filas, sin vectorizar (<code>-fno-vectorize</code>)</td><td>70,6 ms</td><td>2,38</td><td>2,3×</td></tr><tr><td>Por filas, SSE2 (4 carriles)</td><td>18,8 ms</td><td>8,9</td><td>8,5×</td></tr><tr><td>Por filas, AVX2 (8 carriles)</td><td>10,05 ms</td><td>16,7</td><td>16×</td></tr></tbody></table></div><p>Lo que cada paso aporta se lee en la tabla. Quitar <code>limitar</code> y recorrer en filas, sin vectorizar nada, ya ahorra más de la mitad del tiempo (70,6 ms): menos comparaciones y accesos contiguos que la caché sirve mejor. Vectorizar con 4 carriles baja de 70,6 a 18,8 ms (3,75 veces) y con 8 carriles, a 10,05 ms (7,0 veces): casi el número de carriles, la señal de que el bucle es de cálculo. Esas dos filas son <b>el mismo código fuente</b> compilado para la base de x86-64 (SSE2, 4 carriles) y para un procesador con AVX2 (8 carriles).</p></div><figure class="fig fig-comparacion" id="06-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Gráfica de barras de las versiones del filtro de desenfoque, radio 4, medidas en el equipo de referencia con un solo hilo salvo la última. Original con limitar: 160,5 milisegundos, 1,05 GFLOP/s. Con relleno y suma en una variable: 107 ms, 1,57. Con relleno y recorrido por filas sin vectorizar: 70,6 ms, 2,38. Vectorizado con SSE2, 4 carriles: 18,8 ms, 8,9. Vectorizado con AVX2, 8 carriles: 10,05 ms, 16,7. A mano con intrínsecos AVX2 y cuatro acumuladores: 5,7 ms, 29,5. A mano con AVX2 y 4 hilos: 2,65 ms, 63,4. Referencias: 13,6 GFLOP/s es el pico escalar de un núcleo y 54,4 el techo de un núcleo que solo suma con AVX2." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d4-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d4-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d4-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d4-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d4-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">EL FILTRO, VERSIÓN A VERSIÓN (r = 4, GFLOP/s, MEJOR DE 9)</text>
+<path d="M307.714 44L307.714 392" class="ln ln-d s-fis" style="stroke-width:1.5"/>
+<path d="M540.857 44L540.857 392" class="ln ln-d s-enl" style="stroke-width:1.5"/>
+<text x="220" y="74" class="t t-s t-b" text-anchor="end">original (con limitar)</text>
+<rect x="230" y="56" width="6" height="28" rx="3" class="c-apl"/>
+<text x="650" y="69" class="t t-s t-b t-mono" text-anchor="start">1,05 GFLOP/s</text>
+<text x="650" y="83" class="t t-s t-m t-mono" text-anchor="start">160,5 ms · 1,0× el original</text>
+<text x="220" y="122" class="t t-s t-b" text-anchor="end">relleno, suma en una variable</text>
+<rect x="230" y="104" width="8.97143" height="28" rx="3" class="c-apl"/>
+<text x="650" y="117" class="t t-s t-b t-mono" text-anchor="start">1,57 GFLOP/s</text>
+<text x="650" y="131" class="t t-s t-m t-mono" text-anchor="start">107,0 ms · 1,5× el original</text>
+<text x="220" y="170" class="t t-s t-b" text-anchor="end">por filas, sin vectorizar</text>
+<rect x="230" y="152" width="13.6" height="28" rx="3" class="c-fis"/>
+<text x="650" y="165" class="t t-s t-b t-mono" text-anchor="start">2,38 GFLOP/s</text>
+<text x="650" y="179" class="t t-s t-m t-mono" text-anchor="start">70,6 ms · 2,3× el original</text>
+<text x="220" y="218" class="t t-s t-b" text-anchor="end">por filas, SSE2 (4 carriles)</text>
+<rect x="230" y="200" width="50.8571" height="28" rx="3" class="c-red"/>
+<text x="650" y="213" class="t t-s t-b t-mono" text-anchor="start">8,90 GFLOP/s</text>
+<text x="650" y="227" class="t t-s t-m t-mono" text-anchor="start">18,8 ms · 8,5× el original</text>
+<text x="220" y="266" class="t t-s t-b" text-anchor="end">por filas, AVX2 (8 carriles)</text>
+<rect x="230" y="248" width="95.4286" height="28" rx="3" class="c-enl"/>
+<text x="650" y="261" class="t t-s t-b t-mono" text-anchor="start">16,7 GFLOP/s</text>
+<text x="650" y="275" class="t t-s t-m t-mono" text-anchor="start">10,1 ms · 16,0× el original</text>
+<text x="220" y="314" class="t t-s t-b" text-anchor="end">a mano: AVX2, 4 acumuladores</text>
+<rect x="230" y="296" width="168.571" height="28" rx="3" class="c-enl"/>
+<text x="650" y="309" class="t t-s t-b t-mono" text-anchor="start">29,5 GFLOP/s</text>
+<text x="650" y="323" class="t t-s t-m t-mono" text-anchor="start">5,70 ms · 28,2× el original</text>
+<text x="220" y="362" class="t t-s t-b" text-anchor="end">a mano + 4 hilos</text>
+<rect x="230" y="344" width="362.286" height="28" rx="3" class="c-tra"/>
+<text x="650" y="357" class="t t-s t-b t-mono" text-anchor="start">63,4 GFLOP/s</text>
+<text x="650" y="371" class="t t-s t-m t-mono" text-anchor="start">2,65 ms · 60,6× el original</text>
+<path d="M230 392L630 392" class="ln"/>
+<text x="230" y="410" class="t t-s t-m" text-anchor="middle">0</text>
+<text x="287.143" y="410" class="t t-s t-m" text-anchor="middle">10</text>
+<text x="344.286" y="410" class="t t-s t-m" text-anchor="middle">20</text>
+<text x="401.429" y="410" class="t t-s t-m" text-anchor="middle">30</text>
+<text x="458.571" y="410" class="t t-s t-m" text-anchor="middle">40</text>
+<text x="515.714" y="410" class="t t-s t-m" text-anchor="middle">50</text>
+<text x="572.857" y="410" class="t t-s t-m" text-anchor="middle">60</text>
+<text x="630" y="410" class="t t-s t-m" text-anchor="middle">70</text>
+<text x="307.714" y="428" class="t t-s k-fis t-b" text-anchor="middle">13,6: pico escalar</text>
+<text x="540.857" y="428" class="t t-s k-enl t-b" text-anchor="middle">54,4: techo de sumas con AVX2</text>
+<text x="430" y="452" class="t t-s t-b" text-anchor="middle">GFLOP/s (se cuentan (2r+1)² sumas por píxel)</text>
+</svg></div><figcaption><b>El filtro, versión a versión.</b> Barras de GFLOP/s en el equipo de referencia (radio 4, mejor de 9; un solo hilo salvo la última barra): original 1,05; con relleno y suma en una variable, 1,57; por filas sin vectorizar, 2,38; con SSE2, 8,9; con AVX2, 16,7; a mano con intrínsecos y cuatro acumuladores, 29,5, y a mano con 4 hilos, 63,4. Las líneas de trazos marcan el pico escalar de un núcleo (13,6) y el techo de un núcleo que solo suma con AVX2 (54,4).</figcaption></figure><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Pide al compilador el informe de vectorización de cuatro bucles</h3></div><p>Vas a guardar un archivo con cuatro funciones pequeñas, cada una con un motivo distinto para vectorizar o no, y a compilarlo (sin enlazar: solo se pide el informe, no se crea ningún programa). No ejecuta nada.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* bucles.c */</span>
+<span class="ln">void saxpy(int n, float a, const float *x, float *y) {</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++)</span>
+<span class="ln">        y[i] = y[i] + a * x[i];</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">float suma(int n, const float *x) {</span>
+<span class="ln">    float s = 0.0f;</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++)</span>
+<span class="ln">        s += x[i];</span>
+<span class="ln">    return s;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">void indirecto(int n, const float *x, const int *idx, float *y) {</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++)</span>
+<span class="ln">        y[i] = x[idx[i]];</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">void recurrencia(int n, float *y) {</span>
+<span class="ln">    for (int i = 1; i &lt; n; i++)</span>
+<span class="ln">        y[i] = y[i - 1] * 0.5f + 1.0f;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 22 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>cl /O2 /arch:AVX2 /Qvec-report:2 /c bucles.c</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>clang -O3 -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize -c bucles.c</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>gcc -O3 -fopt-info-vec-optimized -fopt-info-vec-missed -c bucles.c</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>clang -O3 -Rpass=loop-vectorize -Rpass-missed=loop-vectorize -Rpass-analysis=loop-vectorize -c bucles.c</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>En Windows, <code>cl</code> es el compilador de Visual Studio: ábrelo desde «Developer PowerShell for VS». Con Clang para Windows o con WSL (<i>Windows Subsystem for Linux</i>), usa los comandos de Linux.</span></li><li><span>Los informes de GCC y de MSVC usan otras palabras que los de Clang, pero hablan de lo mismo; MSVC identifica cada mensaje con un código (<code>C5001</code> para un bucle vectorizado, <code>C5002</code> para uno que no).</span></li><li><span>Repite con <code>-ffast-math</code> (en MSVC, <code>/fp:fast</code>) y compara los mensajes de <code>suma</code>.</span></li></ol><p><b>Qué observar:</b> <code>saxpy</code> se vectoriza en todos. Con Clang 20 sobre un procesador con AVX2, el informe fue <i>vectorized loop (vectorization width: 8, interleaved count: 4)</i>. <code>suma</code> no: <i>cannot prove it is safe to reorder floating-point operations</i>; con <code>-ffast-math</code> sí se vectoriza, y el resultado de la suma puede cambiar en los últimos dígitos. <code>indirecto</code> no se vectoriza (<i>cannot identify array bounds</i>), y <code>recurrencia</code> tampoco, con el motivo exacto: <i>Backward loop carried data dependence</i>, porque cada vuelta necesita el resultado de la anterior y no hay nada que hacer salvo cambiar el algoritmo. Cambia <code>-O3</code> por <code>-O2</code> y por <code>-O1</code> y mira cuál es el nivel mínimo en que cada compilador empieza a vectorizar <code>saxpy</code>.</p></div></section>
+<section><h2>Intrínsecos: vectorizar a mano</h2><div class="prose"><p>Cuando el compilador no vectoriza lo que se quiere, o lo hace peor de lo posible, se escribe a mano con <b>intrínsecos</b> (<i>intrinsics</i>): funciones de C que el compilador traduce una a una a instrucciones vectoriales, y que además se encarga de asignar los registros. En x86 viven en <code>&lt;immintrin.h&gt;</code>, con tipos como <code>__m256</code> (8 <code>float</code>) y nombres con el patrón <code>_mm256_</code> + operación + <code>_ps</code> (<i>packed single</i>, 4 bytes):</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;immintrin.h&gt;</span>
+<span class="ln"></span>
+<span class="ln">/* Se compila con -mavx2 (o -march=native). Cada carril acumula en el mismo orden que la versión escalar. */</span>
+<span class="ln">void desenfocar_avx2(const float *pad, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    int pa = ancho + 2 * r;</span>
+<span class="ln">    __m256 escala = _mm256_set1_ps(1.0f / ((2 * r + 1) * (2 * r + 1)));   // 8 copias de la escala</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x + 32 &lt;= ancho; x += 32) {          // 32 píxeles por vuelta</span>
+<span class="ln">            __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;</span>
+<span class="ln">            for (int dy = 0; dy &lt;= 2 * r; dy++) {</span>
+<span class="ln">                const float *fila = pad + (y + dy) * pa + x;</span>
+<span class="ln">                for (int dx = 0; dx &lt;= 2 * r; dx++) {</span>
+<span class="ln">                    a0 = _mm256_add_ps(a0, _mm256_loadu_ps(fila + dx));</span>
+<span class="ln">                    a1 = _mm256_add_ps(a1, _mm256_loadu_ps(fila + dx + 8));</span>
+<span class="ln">                    a2 = _mm256_add_ps(a2, _mm256_loadu_ps(fila + dx + 16));</span>
+<span class="ln">                    a3 = _mm256_add_ps(a3, _mm256_loadu_ps(fila + dx + 24));</span>
+<span class="ln">                }</span>
+<span class="ln">            }</span>
+<span class="ln">            float *s = sal + y * ancho + x;</span>
+<span class="ln">            _mm256_storeu_ps(s,      _mm256_mul_ps(a0, escala));</span>
+<span class="ln">            _mm256_storeu_ps(s + 8,  _mm256_mul_ps(a1, escala));</span>
+<span class="ln">            _mm256_storeu_ps(s + 16, _mm256_mul_ps(a2, escala));</span>
+<span class="ln">            _mm256_storeu_ps(s + 24, _mm256_mul_ps(a3, escala));</span>
+<span class="ln">        }</span>
+<span class="ln">    /* (el programa del curso también atiende los píxeles que sobran cuando el ancho no es múltiplo de 32) */</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 26 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Aquí cada vuelta calcula 32 píxeles de salida con 4 acumuladores de 8 carriles que viven en registros durante las 81 sumas, y solo se toca la memoria para leer (<code>_mm256_loadu_ps</code>, una carga que no exige dirección alineada) y para escribir el resultado una vez. Por eso supera al código que escribió el compilador: la versión por filas escribe y vuelve a leer <code>fila_sal</code> en cada suma. Los 4 acumuladores no son un adorno: con <b>uno solo</b>, cada suma espera el resultado de la anterior, y la versión con un acumulador tarda 13,5 ms, <b>más lenta</b> que la del compilador. Una suma vectorial tiene una latencia de unos 4 ciclos y el núcleo puede iniciar 2 por ciclo, así que para llenar sus dos unidades haría falta tener unas 8 cadenas independientes en vuelo. La medición lo confirma sin ser una proporción exacta (el procesador solapa algo los bloques vecinos): de 1 a 4 acumuladores el tiempo baja solo 2,4 veces, y con 8 sigue bajando:</p><div class="tbl"><table><thead><tr><th>Versión (r = 4, un hilo)</th><th>Tiempo</th><th>GFLOP/s</th></tr></thead><tbody><tr><td>Por filas, la que vectorizó el compilador</td><td>10,05 ms</td><td>16,7</td></tr><tr><td>A mano, 1 acumulador de 8 carriles</td><td>13,5 ms</td><td>12,4</td></tr><tr><td>A mano, 2 acumuladores</td><td>8,6 ms</td><td>19,5</td></tr><tr><td>A mano, 4 acumuladores (la del capítulo)</td><td>5,7 ms</td><td>29,5</td></tr><tr><td>A mano, 8 acumuladores</td><td>4,4 ms</td><td>38</td></tr></tbody></table></div><p>Con 4 todavía manda la latencia; con 8 ya no (las filas de 2 y 8 acumuladores se midieron con <code>herramientas/programas/06-acumuladores.c</code>, que con 4 dio 5,4 ms: la variación entre corridas es de unos 0,3 ms). El techo existe y se puede calcular: cada suma necesita una carga, y el procesador hace 2 cargas por ciclo, así que no más de 2 sumas vectoriales por ciclo, o 16 FLOP por ciclo y 54,4 GFLOP/s a 3,4 GHz. El filtro solo suma, no multiplica y suma: nunca puede usar la mitad que aportan las FMA, y por eso su techo es 54,4 y no el pico de 108,8. La versión a mano, con 29,5, llega a poco más de la mitad de ese techo. Y esa versión es 28 veces más rápida que el original.</p><p>Escribir a mano tiene precio: el código solo compila para una familia de procesadores. El mismo bucle en ARM, con NEON (<code>&lt;arm_neon.h&gt;</code>), es <code>float32x4_t a = vaddq_f32(vld1q_f32(p), vld1q_f32(q)); vst1q_f32(r, a);</code> con 4 carriles, y hay que mantener las dos versiones. Para no hacerlo, existen las <b>extensiones de vectores</b> de GCC y Clang (<code>typedef float v8f __attribute__((vector_size(32)))</code>, con operadores normales), bibliotecas de C++ que unifican las plataformas (<b>Highway</b> de Google, <b>xsimd</b>, <code>std::simd</code> en el estándar de C++ más reciente) y <code>#pragma omp simd</code>, la directiva del capítulo 5 que le ordena al compilador vectorizar un bucle que él, solo, se negaba a tocar.</p></div><div class="lab" id="06-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Carriles vectoriales: mira el filtro procesar 8 píxeles por instrucción y cómo un if se vuelve una máscara</h3></div><p class="hint">Con los valores por omisión, el vector cubre los píxeles 60 a 67 de la fila 0, que cruzan el borde de una casilla de la foto: cuatro carriles quedan oscuros y cuatro claros. Mira la máscara y las dos ramas calculadas en todos los carriles. Cambia el ancho a 4 y a 16 carriles y compara cuántos vectores hacen falta para una fila. Cambia de operación a «Limitar un índice al borde» y mueve la posición a 0 para ver cómo <code>min</code> y <code>max</code> reemplazan los <code>if</code> de <code>limitar</code>.</p><style>
+[id="06-lab-1"] .p06a-franja{position:relative;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--card)}
+[id="06-lab-1"] .p06a-franja canvas{width:100%;height:34px;display:block;image-rendering:pixelated}
+[id="06-lab-1"] .p06a-ven{position:absolute;top:0;bottom:0;border:2px solid var(--accent);background:color-mix(in srgb,var(--accent) 18%,transparent);min-width:4px;pointer-events:none}
+[id="06-lab-1"] table.p06a-t{border-collapse:collapse;font:500 .78rem var(--f-mono);width:100%}
+[id="06-lab-1"] table.p06a-t th,[id="06-lab-1"] table.p06a-t td{border:1px solid var(--line);padding:3px 5px;text-align:center;white-space:nowrap}
+[id="06-lab-1"] table.p06a-t th{font:700 .72rem var(--f-display);color:var(--muted);text-align:right;background:var(--paper)}
+[id="06-lab-1"] td.p06a-si{background:var(--c-enl-s);outline:1.5px solid var(--c-enl)}
+[id="06-lab-1"] td.p06a-no{background:var(--c-tra-s);outline:1.5px solid var(--c-tra)}
+[id="06-lab-1"] td.p06a-in{background:var(--c-fis-s)}
+[id="06-lab-1"] td.p06a-ms{background:var(--c-red-s);outline:1.5px solid var(--c-red)}
+[id="06-lab-1"] td.p06a-ou{background:var(--c-apl-s)}
+</style>
+<div class="opciones">
+  <label>Operación sobre cada píxel
+    <select id="p06a-op">
+      <option value="mascara" selected>Un if: si v &gt; umbral, v × 0,5; si no, v × 2</option>
+      <option value="suma">Sumar dos filas vecinas (lo que hace el filtro)</option>
+      <option value="fma">Multiplicar y sumar: v × 0,9 + 0,05 (FMA)</option>
+      <option value="limitar">Limitar un índice al borde: min y max en vez de limitar()</option>
+    </select>
+  </label>
+  <label>Ancho del vector
+    <select id="p06a-w"><option value="4">4 carriles (SSE, 128 bits)</option><option value="8" selected>8 carriles (AVX2, 256 bits)</option><option value="16">16 carriles (AVX-512, 512 bits)</option></select>
+  </label>
+  <label class="ctl">Posición del vector (x del primer carril) <output id="p06a-x-o">60</output><input id="p06a-x" type="range" min="0" max="1904" step="1" value="60"></label>
+  <label class="ctl">Fila de la foto (y) <output id="p06a-y-o">0</output><input id="p06a-y" type="range" min="0" max="1078" step="1" value="0"></label>
+  <label class="ctl" id="p06a-ul">Umbral <output id="p06a-u-o">0,50</output><input id="p06a-u" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+  <label class="ctl" id="p06a-dl" style="display:none">Desplazamiento dx del vecino <output id="p06a-d-o">-4</output><input id="p06a-d" type="range" min="-8" max="8" step="1" value="-4"></label>
+</div>
+<div class="p06a-franja" aria-label="La fila de la foto con el vector marcado"><canvas id="p06a-cv" width="1920" height="1"></canvas><div class="p06a-ven" id="p06a-ven"></div></div>
+<div class="tbl"><table class="p06a-t" id="p06a-t"></table></div>
+<div class="legend"><span><i style="background:var(--c-fis)"></i>entrada</span><span><i style="background:var(--c-red)"></i>máscara</span><span><i style="background:var(--c-enl)"></i>rama «sí» o carril que cumple</span><span><i style="background:var(--c-tra)"></i>rama «no»</span><span><i style="background:var(--c-apl)"></i>resultado</span></div>
+<div class="readout texto" id="p06a-out" aria-live="polite"></div>
+<p class="hint">La foto es la del curso: un tablero de casillas de 64 píxeles con un degradado horizontal, y el valor de un píxel va de 0 a 1. El rectángulo azul sobre la franja es lo que cabe en un registro vectorial. Con x = 60 y 8 carriles, el vector cruza el borde de una casilla en x = 64: cuatro carriles quedan oscuros y cuatro claros, justo lo que hace falta para ver una máscara.</p></div></section>
+<section><h2>Arreglo de estructuras frente a estructura de arreglos</h2><div class="prose"><p>Un programa de simulación guarda una lista de partículas con una posición, una velocidad, una masa y una carga. Lo natural es una <b>estructura</b> por partícula y un arreglo de ellas: <b>arreglo de estructuras</b> (<i>Array of Structures</i>, <b>AoS</b>). Lo vectorizable es lo contrario: una <b>estructura de arreglos</b> (<i>Structure of Arrays</i>, <b>SoA</b>), con un arreglo por campo.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">typedef struct { float x, y, z, vx, vy, vz, masa, carga; } Particula;   // AoS: 32 B por partícula</span>
+<span class="ln">Particula p[N];</span>
+<span class="ln"></span>
+<span class="ln">typedef struct { float *x, *y, *z, *vx, *vy, *vz, *masa, *carga; } Particulas;  // SoA: un arreglo por campo</span>
+<span class="ln">Particulas q;     // q.x[i], q.vx[i], ...</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-esquema" id="06-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 500" style="min-width:720px" role="img" aria-label="Arreglo de estructuras frente a estructura de arreglos con vectores de 8 carriles. Arriba, el arreglo de estructuras: cada partícula ocupa 8 floats seguidos (x, y, z, vx, vy, vz, masa, carga), de modo que una carga vectorial de 8 floats trae una sola partícula, con un valor de cada campo; para llenar los carriles con 8 valores de vx hay que recorrer toda la memoria y reordenar. Abajo, la estructura de arreglos: un arreglo por campo, y una carga vectorial trae 8 valores consecutivos de vx, de 8 partículas distintas: los carriles ya están llenos." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d5-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">ARREGLO DE ESTRUCTURAS (AoS) FRENTE A ESTRUCTURA DE ARREGLOS (SoA), VECTORES DE 8 CARRILES</text>
+<text x="20" y="52" class="t t-s t-b" text-anchor="start">AoS: una lista de partículas</text>
+<text x="120" y="86" class="t t-s t-m" text-anchor="end">partícula 0</text>
+<rect x="130" y="64" width="40" height="30" rx="3" class="c-tra"/>
+<text x="150" y="84" class="t t-s t-mono" text-anchor="middle">x</text>
+<rect x="172" y="64" width="40" height="30" rx="3" class="c-red"/>
+<text x="192" y="84" class="t t-s t-mono" text-anchor="middle">y</text>
+<rect x="214" y="64" width="40" height="30" rx="3" class="c-enl"/>
+<text x="234" y="84" class="t t-s t-mono" text-anchor="middle">z</text>
+<rect x="256" y="64" width="40" height="30" rx="3" class="c-fis"/>
+<text x="276" y="84" class="t t-s t-mono" text-anchor="middle">vx</text>
+<rect x="298" y="64" width="40" height="30" rx="3" class="c-apl"/>
+<text x="318" y="84" class="t t-s t-mono" text-anchor="middle">vy</text>
+<rect x="340" y="64" width="40" height="30" rx="3" class="d-casa"/>
+<text x="360" y="84" class="t t-s t-mono" text-anchor="middle">vz</text>
+<rect x="382" y="64" width="40" height="30" rx="3" class="d-sis"/>
+<text x="402" y="84" class="t t-s t-mono" text-anchor="middle">m</text>
+<rect x="424" y="64" width="40" height="30" rx="3" class="d-inet"/>
+<text x="444" y="84" class="t t-s t-mono" text-anchor="middle">q</text>
+<text x="120" y="126" class="t t-s t-m" text-anchor="end">partícula 1</text>
+<rect x="130" y="104" width="40" height="30" rx="3" class="c-tra"/>
+<text x="150" y="124" class="t t-s t-mono" text-anchor="middle">x</text>
+<rect x="172" y="104" width="40" height="30" rx="3" class="c-red"/>
+<text x="192" y="124" class="t t-s t-mono" text-anchor="middle">y</text>
+<rect x="214" y="104" width="40" height="30" rx="3" class="c-enl"/>
+<text x="234" y="124" class="t t-s t-mono" text-anchor="middle">z</text>
+<rect x="256" y="104" width="40" height="30" rx="3" class="c-fis"/>
+<text x="276" y="124" class="t t-s t-mono" text-anchor="middle">vx</text>
+<rect x="298" y="104" width="40" height="30" rx="3" class="c-apl"/>
+<text x="318" y="124" class="t t-s t-mono" text-anchor="middle">vy</text>
+<rect x="340" y="104" width="40" height="30" rx="3" class="d-casa"/>
+<text x="360" y="124" class="t t-s t-mono" text-anchor="middle">vz</text>
+<rect x="382" y="104" width="40" height="30" rx="3" class="d-sis"/>
+<text x="402" y="124" class="t t-s t-mono" text-anchor="middle">m</text>
+<rect x="424" y="104" width="40" height="30" rx="3" class="d-inet"/>
+<text x="444" y="124" class="t t-s t-mono" text-anchor="middle">q</text>
+<text x="120" y="166" class="t t-s t-m" text-anchor="end">partícula 2</text>
+<rect x="130" y="144" width="40" height="30" rx="3" class="c-tra"/>
+<text x="150" y="164" class="t t-s t-mono" text-anchor="middle">x</text>
+<rect x="172" y="144" width="40" height="30" rx="3" class="c-red"/>
+<text x="192" y="164" class="t t-s t-mono" text-anchor="middle">y</text>
+<rect x="214" y="144" width="40" height="30" rx="3" class="c-enl"/>
+<text x="234" y="164" class="t t-s t-mono" text-anchor="middle">z</text>
+<rect x="256" y="144" width="40" height="30" rx="3" class="c-fis"/>
+<text x="276" y="164" class="t t-s t-mono" text-anchor="middle">vx</text>
+<rect x="298" y="144" width="40" height="30" rx="3" class="c-apl"/>
+<text x="318" y="164" class="t t-s t-mono" text-anchor="middle">vy</text>
+<rect x="340" y="144" width="40" height="30" rx="3" class="d-casa"/>
+<text x="360" y="164" class="t t-s t-mono" text-anchor="middle">vz</text>
+<rect x="382" y="144" width="40" height="30" rx="3" class="d-sis"/>
+<text x="402" y="164" class="t t-s t-mono" text-anchor="middle">m</text>
+<rect x="424" y="144" width="40" height="30" rx="3" class="d-inet"/>
+<text x="444" y="164" class="t t-s t-mono" text-anchor="middle">q</text>
+<rect x="127" y="61" width="340" height="36" rx="4" class="caja" style="fill:none;stroke:var(--accent);stroke-width:2.5"/>
+<text x="480" y="76" class="t t-s t-b" text-anchor="start">una carga vectorial</text>
+<text x="480" y="92" class="t t-s t-b" text-anchor="start">= una sola partícula</text>
+<text x="480" y="116" class="t t-s t-m" text-anchor="start">carriles: x y z vx vy vz m q</text>
+<text x="480" y="132" class="t t-s t-m" text-anchor="start">(un dato de cada clase)</text>
+<text x="20" y="208" class="t t-s k-apl t-b" text-anchor="start">Para sumar 8 valores de vx hay que cargar 8 partículas y reordenar los carriles (≈ 24 operaciones de reordenamiento).</text>
+<text x="20" y="262" class="t t-s t-b" text-anchor="start">SoA: un arreglo por campo</text>
+<text x="120" y="296" class="t t-s t-m t-mono" text-anchor="end">x[ ]</text>
+<rect x="130" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="152" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="174" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="196" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="218" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="240" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="262" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="284" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:1"/>
+<rect x="306" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="328" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="350" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="372" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="394" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="416" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="438" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<rect x="460" y="274" width="20" height="30" rx="3" class="c-tra" style="opacity:.5"/>
+<text x="120" y="336" class="t t-s t-m t-mono" text-anchor="end">y[ ]</text>
+<rect x="130" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="152" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="174" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="196" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="218" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="240" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="262" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="284" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:1"/>
+<rect x="306" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="328" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="350" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="372" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="394" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="416" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="438" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<rect x="460" y="314" width="20" height="30" rx="3" class="c-red" style="opacity:.5"/>
+<text x="120" y="376" class="t t-s t-m t-mono" text-anchor="end">z[ ]</text>
+<rect x="130" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="152" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="174" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="196" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="218" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="240" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="262" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="284" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:1"/>
+<rect x="306" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="328" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="350" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="372" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="394" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="416" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="438" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<rect x="460" y="354" width="20" height="30" rx="3" class="c-enl" style="opacity:.5"/>
+<text x="120" y="416" class="t t-s t-m t-mono" text-anchor="end">vx[ ]</text>
+<rect x="130" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="152" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="174" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="196" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="218" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="240" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="262" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="284" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:1"/>
+<rect x="306" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="328" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="350" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="372" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="394" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="416" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="438" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="460" y="394" width="20" height="30" rx="3" class="c-fis" style="opacity:.5"/>
+<rect x="127" y="311" width="180" height="36" rx="4" class="caja" style="fill:none;stroke:var(--accent);stroke-width:2.5"/>
+<text x="496" y="330" class="t t-s t-b" text-anchor="start">una carga vectorial = 8 valores de vx</text>
+<text x="496" y="346" class="t t-s t-b" text-anchor="start">de 8 partículas distintas</text>
+<text x="496" y="370" class="t t-s t-m" text-anchor="start">los carriles ya están llenos</text>
+<text x="20" y="458" class="t t-s k-enl t-b" text-anchor="start">Para sumar 8 valores de vx basta una carga y ningún reordenamiento. Solo se leen los campos que la operación usa.</text>
+</svg></div><figcaption><b>AoS frente a SoA con vectores de 8 carriles.</b> Arriba, tres partículas en memoria como AoS: cada una ocupa 8 <code>float</code> seguidos (x, y, z, vx, vy, vz, masa, carga), de modo que una carga vectorial de 8 <code>float</code> trae <b>una</b> partícula, con un valor de cada campo. Para juntar 8 valores de <code>vx</code> hay que cargar 8 partículas y reordenar los carriles (unas 24 instrucciones de reordenamiento si se juntan los 8 campos; 18 para los 6 que usa <code>avanzar</code>). Abajo, SoA: una carga trae 8 valores consecutivos de <code>vx</code>, de 8 partículas distintas; los carriles ya están llenos y no hace falta reordenar nada. Además, solo se leen los campos que la operación usa.</figcaption></figure><div class="prose"><p>La diferencia solo se ve cuando se vectoriza. Con <code>avanzar</code> (la posición más la velocidad por el paso <code>dt</code>) sobre 4.096 partículas, que caben en la caché L2, mejor de 10 corridas, <code>-O2</code>:</p><div class="tbl"><table><thead><tr><th>Operación (4.096 partículas)</th><th>AoS</th><th>SoA</th><th>SoA es</th></tr></thead><tbody><tr><td><code>avanzar</code>, sin vectorizar</td><td>5,6 µs</td><td>5,7 µs</td><td>igual</td></tr><tr><td><code>avanzar</code>, vectorizada</td><td>4,6 µs</td><td>1,3 µs</td><td>3,5 veces más rápida</td></tr><tr><td>Energía cinética con <code>-ffast-math</code></td><td>3,7 µs</td><td>0,7 µs</td><td>5,5 veces más rápida</td></tr></tbody></table></div><p>Sin vectorizar, las dos disposiciones tardan lo mismo, un resultado que enseña que la disposición de datos no es un problema de «código lento» sino de <b>qué le permite hacer al hardware</b>. Con 1.048.576 partículas ya no caben en la caché y manda la memoria: <code>avanzar</code> tarda unos 2,9 ms en AoS y 1,6 ms en SoA. La razón se puede contar: en AoS cada línea de caché trae los 8 campos, se usen o no, y como <code>avanzar</code> escribe, hay que devolver las líneas enteras (32 MiB leídos más 32 escritos, 64 MiB); en SoA solo viajan los arreglos que se usan (24 MiB leídos, 12 de los 3 arreglos modificados, 36 MiB). La relación es 1,8, justo la medida.</p></div><div class="lab" id="06-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>AoS frente a SoA: reorganiza los datos de una lista de partículas y mira cuántas cargas vectoriales necesita cada forma</h3></div><p class="hint">Con la operación «Avanzar», 8 campos y 8 carriles, SoA necesita 6 cargas por cada 8 partículas, y AoS 8 cargas y unos 18 reordenamientos; con «Sumar solo la masa», AoS sigue trayendo todos los campos de cada partícula. Pasa a 16 campos: la lista se vuelve el doble de pesada en AoS y no cambia en SoA. Cambia de 8 a 4 y a 16 carriles y de 1.048.576 a 4.096 partículas, y mira qué cuesta más en cada caso: los reordenamientos o el tráfico de la memoria.</p><style>
+[id="06-lab-2"] .p06b-pan{display:grid;gap:5px;background:var(--paper);border-radius:8px;padding:10px 12px}
+[id="06-lab-2"] .p06b-pan>b{font:700 .82rem var(--f-display)}
+[id="06-lab-2"] .p06b-f{display:grid;grid-template-columns:78px minmax(0,1fr);gap:8px;align-items:center}
+[id="06-lab-2"] .p06b-f>span{font:600 .72rem var(--f-mono);color:var(--muted);text-align:right}
+[id="06-lab-2"] .p06b-c{display:flex;gap:2px;position:relative;padding:5px 4px;overflow-x:auto}
+[id="06-lab-2"] .p06b-c i{flex:0 0 auto;width:20px;height:22px;border-radius:3px;border:1px solid var(--line);display:grid;place-items:center;font:600 .6rem var(--f-mono);font-style:normal;color:var(--ink);background:var(--card)}
+[id="06-lab-2"] .p06b-c i.u0{background:var(--c-tra-s);border-color:var(--c-tra)}
+[id="06-lab-2"] .p06b-c i.u1{background:var(--c-red-s);border-color:var(--c-red)}
+[id="06-lab-2"] .p06b-c i.u2{background:var(--c-enl-s);border-color:var(--c-enl)}
+[id="06-lab-2"] .p06b-c i.u3{background:var(--c-fis-s);border-color:var(--c-fis)}
+[id="06-lab-2"] .p06b-c i.u4{background:var(--c-apl-s);border-color:var(--c-apl)}
+[id="06-lab-2"] .p06b-c i.u5{background:var(--d-casa-s);border-color:var(--d-casa)}
+[id="06-lab-2"] .p06b-c i.u6{background:var(--d-sis-s);border-color:var(--d-sis)}
+[id="06-lab-2"] .p06b-c i.u7{background:var(--d-inet-s);border-color:var(--d-inet)}
+[id="06-lab-2"] .p06b-c i.no{background:repeating-linear-gradient(135deg,var(--paper) 0 3px,var(--line) 3px 4px);color:var(--muted)}
+[id="06-lab-2"] .p06b-c i.dim{opacity:.4}
+[id="06-lab-2"] .p06b-carga{position:absolute;top:2px;bottom:2px;left:2px;border:2.5px solid var(--accent);border-radius:5px;pointer-events:none}
+[id="06-lab-2"] table.p06b-t{border-collapse:collapse;font:500 .82rem var(--f-mono);width:100%}
+[id="06-lab-2"] table.p06b-t th,[id="06-lab-2"] table.p06b-t td{border:1px solid var(--line);padding:4px 8px;text-align:right}
+[id="06-lab-2"] table.p06b-t th{font:700 .74rem var(--f-display);color:var(--muted);text-align:left;background:var(--paper)}
+</style>
+<div class="opciones">
+  <label>Operación sobre la lista de partículas
+    <select id="p06b-op">
+      <option value="avanzar" selected>Avanzar: x += vx·dt, y += vy·dt, z += vz·dt</option>
+      <option value="energia">Energía cinética: ½·m·(vx² + vy² + vz²)</option>
+      <option value="masa">Sumar solo la masa</option>
+    </select>
+  </label>
+  <label>Campos de cada partícula
+    <select id="p06b-f"><option value="8" selected>8: x, y, z, vx, vy, vz, masa, carga (32 B)</option><option value="16">16: los 8 anteriores y 8 que esta operación no usa (64 B)</option></select>
+  </label>
+  <label>Ancho del vector
+    <select id="p06b-w"><option value="4">4 carriles (SSE)</option><option value="8" selected>8 carriles (AVX2)</option><option value="16">16 carriles (AVX-512)</option></select>
+  </label>
+  <label>Número de partículas
+    <select id="p06b-n"><option value="4096">4.096 (en la L2)</option><option value="1048576" selected>1.048.576 (en la RAM)</option></select>
+  </label>
+</div>
+<div class="p06b-pan"><b>AoS (arreglo de estructuras): las 4 primeras partículas en memoria</b><div id="p06b-aos"></div></div>
+<div class="p06b-pan"><b>SoA (estructura de arreglos): un arreglo por cada campo que se usa</b><div id="p06b-soa"></div></div>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>campo que la operación usa (un color por campo)</span><span><i style="background:var(--line)"></i>campo que no usa pero viaja igual</span><span><i style="background:var(--accent)"></i>una carga vectorial</span></div>
+<div class="tbl"><table class="p06b-t" id="p06b-t"></table></div>
+<div class="readout texto" id="p06b-out" aria-live="polite"></div>
+<p class="hint">Los reordenamientos son una estimación: pasar de W partículas consecutivas a un vector por campo es una transposición, que cuesta del orden de k × log₂(W) instrucciones de reordenamiento con k campos útiles (8 × 8 con 8 carriles: 24). El tráfico de memoria cuenta las líneas que hay que traer y, si la operación escribe, devolver: en AoS cada línea trae todos los campos aunque se use solo uno. En el equipo de referencia, con 1.048.576 partículas y <code>-O2</code>, avanzar tardó 2,9 ms en AoS y 1,6 ms en SoA, y la energía, 2,2 ms y 1,3 ms.</p></div><div class="prose"><p>Hay un punto intermedio, el <b>AoSoA</b> (<i>Array of Structures of Arrays</i>): bloques de 8 o 16 partículas con un pequeño arreglo por campo dentro, que conserva la localidad de una partícula y los carriles llenos. Y el mismo principio, guardar cada campo junto, está detrás de las bases de datos de columnas y del formato <b>Apache Arrow</b>, que guardan cada columna de una tabla en un bloque contiguo y la procesan con instrucciones vectoriales, y de los sistemas de entidades y componentes de los motores de videojuegos.</p></div></section>
+<section><h2>Condicionales sin saltos: máscaras y mezclas</h2><div class="prose"><p>Un <code>if</code> dentro de un bucle parece incompatible con los vectores: ¿qué rama sigue el vector, si el carril 2 cumple la condición y el 5 no? La respuesta es que <b>no hay rama</b>: se calculan las dos en todos los carriles y se elige después, carril por carril. La comparación vectorial produce una <b>máscara</b> (<i>mask</i>): un registro del mismo ancho con todos los bits en 1 en los carriles que cumplen la condición y en 0 en los demás. Una <b>mezcla</b> (<i>blend</i>) usa esa máscara para tomar, en cada carril, el valor de una rama o de la otra.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* r = (v &gt; 0,5) ? v * 0,5 : v * 2, en 8 píxeles a la vez */</span>
+<span class="ln">__m256 v   = _mm256_loadu_ps(p);</span>
+<span class="ln">__m256 m   = _mm256_cmp_ps(v, _mm256_set1_ps(0.5f), _CMP_GT_OQ);   // máscara: todo 1s o todo 0s por carril</span>
+<span class="ln">__m256 si  = _mm256_mul_ps(v, _mm256_set1_ps(0.5f));               // rama «sí», en los 8 carriles</span>
+<span class="ln">__m256 no  = _mm256_mul_ps(v, _mm256_set1_ps(2.0f));               // rama «no», en los 8 carriles</span>
+<span class="ln">__m256 r   = _mm256_blendv_ps(no, si, m);                          // m ? si : no</span>
+<span class="ln">_mm256_storeu_ps(out, r);</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-esquema" id="06-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Un if sin saltos con máscara y mezcla, sobre 8 píxeles de la fila 0 desde x igual a 60. Entrada: 0,009 a 0,010 en los cuatro primeros carriles y 0,710 en los cuatro últimos. La comparación con 0,5 produce la máscara 0 0 0 0 1 1 1 1. Se calculan las dos ramas en todos los carriles: la rama sí multiplica por 0,5 y la rama no multiplica por 2. La mezcla elige, carril por carril, la rama sí donde la máscara es 1 y la rama no donde es 0. El resultado combina las dos sin ningún salto." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a06d6-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a06d6-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a06d6-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a06d6-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a06d6-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">UN if SIN SALTOS: COMPARAR, CALCULAR LAS DOS RAMAS Y MEZCLAR (8 PÍXELES, x = 60 A 67)</text>
+<text x="178" y="68" class="t t-s t-b t-mono" text-anchor="end">v (entrada)</text>
+<text x="178" y="84" class="t t-s t-m" text-anchor="end">píxeles x = 60 … 67</text>
+<rect x="190" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="221" y="77" class="t t-s t-mono" text-anchor="middle">0,009</text>
+<rect x="256" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="287" y="77" class="t t-s t-mono" text-anchor="middle">0,010</text>
+<rect x="322" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="353" y="77" class="t t-s t-mono" text-anchor="middle">0,010</text>
+<rect x="388" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="419" y="77" class="t t-s t-mono" text-anchor="middle">0,010</text>
+<rect x="454" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="485" y="77" class="t t-s t-mono" text-anchor="middle">0,710</text>
+<rect x="520" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="551" y="77" class="t t-s t-mono" text-anchor="middle">0,710</text>
+<rect x="586" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="617" y="77" class="t t-s t-mono" text-anchor="middle">0,710</text>
+<rect x="652" y="52" width="62" height="40" rx="4" class="c-fis"/>
+<text x="683" y="77" class="t t-s t-mono" text-anchor="middle">0,710</text>
+<text x="724" y="77" class="t t-s t-mono t-m" text-anchor="start">_mm256_loadu_ps</text>
+<path d="M150 96L150 112" class="ln s-fis" style="stroke-width:1.5" marker-end="url(#a06d6-fis)"/>
+<text x="178" y="130" class="t t-s t-b t-mono" text-anchor="end">m = v &gt; 0,5</text>
+<text x="178" y="146" class="t t-s t-m" text-anchor="end">máscara</text>
+<rect x="190" y="114" width="62" height="40" rx="4" class="caja"/>
+<text x="221" y="139" class="t t-s t-mono" text-anchor="middle">0</text>
+<rect x="256" y="114" width="62" height="40" rx="4" class="caja"/>
+<text x="287" y="139" class="t t-s t-mono" text-anchor="middle">0</text>
+<rect x="322" y="114" width="62" height="40" rx="4" class="caja"/>
+<text x="353" y="139" class="t t-s t-mono" text-anchor="middle">0</text>
+<rect x="388" y="114" width="62" height="40" rx="4" class="caja"/>
+<text x="419" y="139" class="t t-s t-mono" text-anchor="middle">0</text>
+<rect x="454" y="114" width="62" height="40" rx="4" class="c-enl"/>
+<text x="485" y="139" class="t t-s t-mono" text-anchor="middle">1</text>
+<rect x="520" y="114" width="62" height="40" rx="4" class="c-enl"/>
+<text x="551" y="139" class="t t-s t-mono" text-anchor="middle">1</text>
+<rect x="586" y="114" width="62" height="40" rx="4" class="c-enl"/>
+<text x="617" y="139" class="t t-s t-mono" text-anchor="middle">1</text>
+<rect x="652" y="114" width="62" height="40" rx="4" class="c-enl"/>
+<text x="683" y="139" class="t t-s t-mono" text-anchor="middle">1</text>
+<text x="724" y="139" class="t t-s t-mono t-m" text-anchor="start">_mm256_cmp_ps</text>
+<path d="M150 158L150 174" class="ln s-fis" style="stroke-width:1.5" marker-end="url(#a06d6-fis)"/>
+<text x="178" y="192" class="t t-s t-b t-mono" text-anchor="end">a = v × 0,5</text>
+<text x="178" y="208" class="t t-s t-m" text-anchor="end">rama «sí», en todos</text>
+<rect x="190" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="221" y="201" class="t t-s t-mono" text-anchor="middle">0,005</text>
+<rect x="256" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="287" y="201" class="t t-s t-mono" text-anchor="middle">0,005</text>
+<rect x="322" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="353" y="201" class="t t-s t-mono" text-anchor="middle">0,005</text>
+<rect x="388" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="419" y="201" class="t t-s t-mono" text-anchor="middle">0,005</text>
+<rect x="454" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="485" y="201" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="520" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="551" y="201" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="586" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="617" y="201" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="652" y="176" width="62" height="40" rx="4" class="c-enl"/>
+<text x="683" y="201" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<text x="724" y="201" class="t t-s t-mono t-m" text-anchor="start">_mm256_mul_ps</text>
+<path d="M150 220L150 236" class="ln s-fis" style="stroke-width:1.5" marker-end="url(#a06d6-fis)"/>
+<text x="178" y="254" class="t t-s t-b t-mono" text-anchor="end">b = v × 2</text>
+<text x="178" y="270" class="t t-s t-m" text-anchor="end">rama «no», en todos</text>
+<rect x="190" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="221" y="263" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="256" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="287" y="263" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="322" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="353" y="263" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="388" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="419" y="263" class="t t-s t-mono" text-anchor="middle">0,020</text>
+<rect x="454" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="485" y="263" class="t t-s t-mono" text-anchor="middle">1,420</text>
+<rect x="520" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="551" y="263" class="t t-s t-mono" text-anchor="middle">1,420</text>
+<rect x="586" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="617" y="263" class="t t-s t-mono" text-anchor="middle">1,421</text>
+<rect x="652" y="238" width="62" height="40" rx="4" class="c-tra"/>
+<text x="683" y="263" class="t t-s t-mono" text-anchor="middle">1,421</text>
+<text x="724" y="263" class="t t-s t-mono t-m" text-anchor="start">_mm256_mul_ps</text>
+<path d="M150 282L150 298" class="ln s-fis" style="stroke-width:1.5" marker-end="url(#a06d6-fis)"/>
+<text x="178" y="316" class="t t-s t-b t-mono" text-anchor="end">r = m ? a : b</text>
+<text x="178" y="332" class="t t-s t-m" text-anchor="end">mezcla por carril</text>
+<rect x="190" y="300" width="62" height="40" rx="4" class="c-tra"/>
+<text x="221" y="325" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="256" y="300" width="62" height="40" rx="4" class="c-tra"/>
+<text x="287" y="325" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="322" y="300" width="62" height="40" rx="4" class="c-tra"/>
+<text x="353" y="325" class="t t-s t-mono" text-anchor="middle">0,019</text>
+<rect x="388" y="300" width="62" height="40" rx="4" class="c-tra"/>
+<text x="419" y="325" class="t t-s t-mono" text-anchor="middle">0,020</text>
+<rect x="454" y="300" width="62" height="40" rx="4" class="c-enl"/>
+<text x="485" y="325" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="520" y="300" width="62" height="40" rx="4" class="c-enl"/>
+<text x="551" y="325" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="586" y="300" width="62" height="40" rx="4" class="c-enl"/>
+<text x="617" y="325" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<rect x="652" y="300" width="62" height="40" rx="4" class="c-enl"/>
+<text x="683" y="325" class="t t-s t-mono" text-anchor="middle">0,355</text>
+<text x="724" y="325" class="t t-s t-mono t-m" text-anchor="start">_mm256_blendv_ps</text>
+<text x="221" y="44" class="t t-xs t-m" text-anchor="middle">carril 0</text>
+<text x="287" y="44" class="t t-xs t-m" text-anchor="middle">carril 1</text>
+<text x="353" y="44" class="t t-xs t-m" text-anchor="middle">carril 2</text>
+<text x="419" y="44" class="t t-xs t-m" text-anchor="middle">carril 3</text>
+<text x="485" y="44" class="t t-xs t-m" text-anchor="middle">carril 4</text>
+<text x="551" y="44" class="t t-xs t-m" text-anchor="middle">carril 5</text>
+<text x="617" y="44" class="t t-xs t-m" text-anchor="middle">carril 6</text>
+<text x="683" y="44" class="t t-xs t-m" text-anchor="middle">carril 7</text>
+<rect x="20" y="372" width="820" height="84" rx="8" class="caja"/>
+<text x="30" y="394" class="t t-s" text-anchor="start">El if desapareció: las dos ramas se calculan en los 8 carriles y la máscara decide cuál sirve en cada uno.</text>
+<text x="30" y="414" class="t t-s" text-anchor="start">Cuesta el tiempo de las dos ramas, pero ningún salto: no hay predicción que falle ni carriles que esperen.</text>
+<text x="30" y="434" class="t t-s t-m" text-anchor="start">En la GPU el mismo problema se llama divergencia (capítulo 8): allí el hardware ejecuta las dos ramas una tras otra.</text>
+</svg></div><figcaption><b>Un <code>if</code> sin saltos.</b> Cinco filas de 8 carriles sobre los píxeles 60 a 67 de la fila 0. La entrada (<code>_mm256_loadu_ps</code>) vale 0,009 a 0,010 en los 4 primeros y 0,710 en los 4 últimos. La comparación con 0,5 (<code>_mm256_cmp_ps</code>) da la máscara 0 0 0 0 1 1 1 1. Se calculan las dos ramas en todos los carriles: <i>v</i> × 0,5 y <i>v</i> × 2. La mezcla (<code>_mm256_blendv_ps</code>) toma la rama «sí» donde la máscara es 1 (verde) y la «no» donde es 0 (violeta): el resultado es 0,019 en los primeros carriles y 0,355 en los últimos.</figcaption></figure><div class="prose"><p>Es la técnica con que se escribe sin saltos todo lo que parece una decisión: el valor absoluto, el mínimo y el máximo (que tienen instrucciones propias: <code>_mm256_min_ps</code> y <code>_mm256_max_ps</code>), el <b>recorte</b> (<i>clamp</i>) a un rango y la función <code>limitar</code> del filtro, que con <code>min</code> y <code>max</code> deja de ser dos <code>if</code> y pasa a ser dos instrucciones. El costo se paga en tiempo: ambas ramas se calculan siempre, y por eso conviene cuando las ramas son baratas. Si una rama es cara y poco frecuente, se pregunta antes si algún carril la necesita (<code>_mm256_movemask_ps</code> da un entero con un bit por carril) y se salta el vector entero cuando la máscara es cero. Hay un cuidado de corrección: los carriles descartados también ejecutan la rama, así que una división por cero en la rama «sí» produce infinito o NaN (<i>Not a Number</i>, no es un número) en esos carriles; la mezcla los ignora, pero la operación sigue costando.</p><p>AVX-512 y SVE hacen lo mismo con una <b>máscara de predicado</b> (<i>predicate</i>) que acompaña a cada instrucción y apaga los carriles que no corresponden, sin necesidad de calcular y mezclar. Y el mismo problema reaparece, con otro nombre, en la GPU (<i>Graphics Processing Unit</i>, unidad de procesamiento gráfico): cuando los hilos de un grupo toman ramas distintas, el hardware ejecuta las dos una tras otra. Es la <b>divergencia</b> del <a href="08-gpu-por-dentro.html">capítulo 8</a>.</p></div></section>
+<section><h2>SIMD en el navegador: WebAssembly SIMD</h2><div class="prose"><p>Los vectores también llegaron a la web. <b>WebAssembly</b> (<i>Wasm</i>), el formato de bajo nivel que los navegadores ejecutan a velocidad cercana a la nativa (su compilación está en el <a href="https://aaramirez.github.io/compiladores/11-webassembly.html" target="_blank" rel="noopener">capítulo de WebAssembly de Compiladores</a>), tiene desde 2021 la extensión <b>SIMD</b>: un único tipo de registro de 128 bits, <code>v128</code>, con operaciones como <code>f32x4.add</code> (4 <code>float</code>), <code>i8x16.add</code> (16 enteros de 8 bits) o <code>f32x4.mul</code>. Funciona en Chrome desde la versión 91 (mayo de 2021), en Firefox desde la 89 (junio de 2021) y en Safari desde la 16.4 (marzo de 2023).</p><p>Eligieron 128 bits y no más porque es lo que tienen en común todos los procesadores en que corre un navegador: SSE en x86 y NEON en ARM. El navegador traduce cada instrucción <code>f32x4.add</code> a la que tenga el procesador. Se usa de dos maneras:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">emcc -O3 -msimd128 filtro.c -o filtro.html</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Con <b>Emscripten</b>, el compilador de C a WebAssembly basado en LLVM, la opción <code>-msimd128</code> activa la autovectorización que ya conoces, con 4 carriles. Y se puede escribir a mano con los intrínsecos de <code>&lt;wasm_simd128.h&gt;</code> (<code>wasm_v128_load</code>, <code>wasm_f32x4_add</code>, <code>wasm_v128_store</code>), con la misma lógica de los intrínsecos de x86. Un programa que usa SIMD debe comprobar antes si el navegador lo soporta, porque un módulo con instrucciones desconocidas ni siquiera se carga. Una extensión posterior, <b>SIMD relajado</b> (<i>relaxed SIMD</i>), agrega el multiplicar-sumar fusionado y otras operaciones cuyo resultado puede variar un poco entre procesadores.</p></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Averigua si tu navegador soporta WebAssembly SIMD</h3></div><p>Vas a pegar una línea en la consola de las herramientas de desarrollo. La línea le pide al navegador que valide un módulo de WebAssembly diminuto (31 bytes) que usa una instrucción SIMD; no descarga nada.</p><ol class="steps"><li><span>Abre una pestaña en blanco de Chrome, Edge o Firefox y pulsa F12 (en macOS, Opción + Comando + I). Elige la pestaña «Consola».</span></li><li><span>Pega esta línea y pulsa Intro:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]))</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><b>Qué observar:</b> <code>true</code> si el navegador entiende SIMD y <code>false</code> si no. En un navegador actual debe dar <code>true</code>; la misma línea dio <code>true</code> en Node.js 24. Lo que valida es un módulo que crea un vector <code>v128</code> y le aplica una operación SIMD (<code>i8x16.popcnt</code>): si tu navegador es de hace años, o si estás en un entorno con SIMD desactivado, dará <code>false</code>, y un programa de verdad tendría que traer una versión sin SIMD como respaldo. La biblioteca <code>wasm-feature-detect</code>, de Google, hace esta misma clase de comprobación.</p></div><div class="caso"><b>Un caso real</b><p>En 2019, Geoff Langdale y Daniel Lemire publicaron <b>simdjson</b>, un lector de <b>JSON</b> (<i>JavaScript Object Notation</i>, el formato de texto de intercambio de datos más común de la web) que usa las instrucciones vectoriales de x86 (SSE, AVX2 y después AVX-512) para recorrer el texto 32 o 64 bytes por instrucción, en vez de carácter por carácter. Clasifica de un solo golpe qué bytes son comillas, llaves y espacios con comparaciones vectoriales, y calcula con máscaras dónde empieza y termina cada cadena. Fue el primer lector de JSON conforme al estándar que procesó gigabytes por segundo en un solo núcleo, con la cuarta parte o menos de las instrucciones que un lector de referencia como RapidJSON. Hoy se usa dentro de bases de datos y de herramientas de uso diario. La lección es que SIMD no sirve solo para números: cualquier tarea de recorrer y clasificar datos que estén juntos en memoria, desde el texto hasta el cifrado, se puede vectorizar, y es también la razón por la que <code>strlen</code> y <code>memcpy</code> de tu biblioteca de C ya son vectoriales sin que lo sepas.</p></div><div class="ml"><b>En la práctica</b><p><b>SIMD y los hilos se multiplican, pero ya no escalan como antes.</b> El filtro por filas, vectorizado por el compilador, tarda 11,5 ms con un hilo y 4,6 ms con 4 hilos, 2,5 veces; el de intrínsecos pasa de 6,3 a 2,7 ms, 2,3 veces (mediciones con hilos POSIX, <i>Portable Operating System Interface</i>, los hilos estándar de Unix; mejor de varias corridas). Con 8 hilos no mejora. Contra el original de un hilo (160,5 ms), la versión de intrínsecos con 4 hilos es <b>60 veces más rápida</b>, unos 63 GFLOP/s, el 15 % del pico de 435,2. El capítulo 5 aceleró el filtro 3,55 veces con 4 hilos porque cada hilo era lento; con el cálculo vectorizado, cada hilo consume memoria y cachés tan rápido que los 4 se estorban. A partir de aquí el límite lo pone la jerarquía de memoria, el <i>roofline</i> del <a href="03-memoria-y-localidad.html">capítulo 3</a> y no el cálculo.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Un registro vectorial guarda 4, 8 o 16 números en <b>carriles</b>, y una instrucción <b>SIMD</b> opera sobre todos a la vez. Es lo que separa el pico escalar de un núcleo (13,6 GFLOP/s) del pico con AVX2 y FMA (108,8): un factor de 8. Las extensiones (SSE, AVX, AVX-512, NEON, SVE) ensanchan los registros, y el compilador por omisión usa solo la base (SSE2) salvo que se le pida más. La <b>autovectorización</b> exige iteraciones independientes, accesos consecutivos, punteros que no se solapan y que una reducción de <code>float</code> no se reordene; su informe (<code>-Rpass-missed=loop-vectorize</code>) dice qué falló. Con el filtro, reescribir el programa para que cada carril calcule un píxel distinto lo llevó de 160 a 10 ms, y los <b>intrínsecos</b> con cuatro acumuladores, a 5,7 ms (28 veces el original). El orden de los datos decide: la <b>estructura de arreglos</b> llena los carriles y el arreglo de estructuras los vacía. Los condicionales se resuelven con <b>máscaras y mezclas</b>, calculando las dos ramas. Dentro de cada núcleo hay otro nivel de paralelismo: los datos ordenados en memoria son los que se vectorizan.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Cuántos FLOP por ciclo hace un núcleo del equipo de referencia con AVX2 y FMA en FP32, y cuántos escalar? ¿Qué pico da cada uno a 3,4 GHz?</summary><p>Con AVX2 y FMA, 2 unidades × 8 carriles × 2 FLOP = 32 FLOP por ciclo, 108,8 GFLOP/s. Escalar, 2 unidades × 1 carril × 2 = 4 FLOP por ciclo, 13,6 GFLOP/s. El cociente es 8, el número de carriles.</p></details><details><summary>¿Por qué Clang no vectoriza el filtro original?</summary><p>Por dos razones: la suma de <code>float</code> en la variable <code>suma</code> es una reducción y el compilador no puede reordenarla (<i>cannot prove it is safe to reorder floating-point operations</i>), y el índice que sale de <code>limitar</code> no avanza de uno en uno, así que una carga vectorial no sirve y haría falta una lectura dispersa.</p></details><details><summary>En la versión «por filas», ¿qué calcula cada carril del vector? ¿Por qué eso evita el problema de la reducción?</summary><p>Cada carril calcula un píxel distinto, el siguiente en x. Cada carril hace su propia suma de 81 valores, sin combinarse con los otros, así que no hay reducción entre carriles y el orden de cada suma no cambia.</p></details><details><summary>Una fila de 1.920 píxeles, vectores de 8 carriles. ¿Cuántas iteraciones vectoriales hay y cuántos píxeles sobran? ¿Y con 16 carriles?</summary><p>1.920 / 8 = 240 iteraciones y no sobra ninguno; con 16 carriles, 120 y tampoco. Si el ancho no fuera múltiplo, los últimos píxeles se procesan uno por uno, en un «resto» escalar.</p></details><details><summary>¿Por qué la versión de intrínsecos con un solo acumulador es más lenta que la que escribió el compilador?</summary><p>Porque cada suma depende del resultado de la anterior: queda una cadena de dependencias, y la latencia de la suma (unos 4 ciclos) manda en vez de las 2 unidades de suma. Con 4 acumuladores independientes el procesador solapa las sumas y la versión baja de 13,5 a 5,7 ms, y con 8 a unos 4,4 ms.</p></details><details><summary>¿Por qué AoS y SoA tardan lo mismo cuando se desactiva la vectorización?</summary><p>Porque sin vectores cada elemento se procesa con instrucciones escalares y el orden de los datos solo importa por la caché, que con 4.096 partículas no es problema. La disposición solo decide cuando hay que llenar carriles con elementos consecutivos del mismo campo.</p></details><details><summary>Con la mezcla del capítulo (si <i>v</i> &gt; 0,5, <i>v</i> × 0,5; si no, <i>v</i> × 2), ¿cuánto da un carril con <i>v</i> = 0,71? ¿Y uno con <i>v</i> = 0,0094?</summary><p>El primero cumple la condición: 0,71 × 0,5 = 0,355. El segundo no: 0,0094 × 2 = 0,0188. Ambos carriles calculan las dos ramas y la máscara decide.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué diferencia hay entre una carga alineada (<code>_mm256_load_ps</code>) y una no alineada (<code>_mm256_loadu_ps</code>), y cuándo cuesta más la segunda?<small>Pista: busca «unaligned vector load cache line split penalty».</small></li><li>¿Qué es la vectorización SLP (<i>superword-level parallelism</i>) y en qué se distingue de la vectorización de bucles?<small>Pista: busca «SLP vectorizer LLVM superword».</small></li><li>¿Cómo funciona <code>ifunc</code> de GNU y qué hace el atributo <code>target_clones</code>?<small>Pista: busca «GNU ifunc function multiversioning target_clones».</small></li><li>¿Qué es una «licencia» de frecuencia (<i>frequency license</i>) y qué la determina en un procesador con instrucciones anchas?<small>Pista: busca «AVX-512 license downclocking Skylake-X».</small></li><li>¿Cómo se escribe un bucle en SVE sin conocer el ancho del registro? ¿Qué hace la instrucción <code>whilelt</code>?<small>Pista: busca «SVE vector length agnostic loop whilelt predicate».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://www.felixcloutier.com/x86/" target="_blank" rel="noopener">Referencia de instrucciones x86 de Felix Cloutier <small>cada instrucción, con el intrínseco de C que la genera, derivada de los manuales de Intel, en inglés</small></a><a class="vid" href="https://llvm.org/docs/Vectorizers.html" target="_blank" rel="noopener">Auto-Vectorization in LLVM <small>cómo decide Clang vectorizar un bucle y qué significan sus mensajes, en inglés</small></a><a class="vid" href="https://arm-software.github.io/acle/neon_intrinsics/advsimd.html" target="_blank" rel="noopener">Arm C Language Extensions: intrínsecos de NEON <small>el catálogo de intrínsecos de NEON, en inglés</small></a><a class="vid" href="https://www.agner.org/optimize/optimizing_cpp.pdf" target="_blank" rel="noopener">Agner Fog, «Optimizing software in C++» <small>el manual sobre latencias, rendimiento y vectorización, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Advanced_Vector_Extensions" target="_blank" rel="noopener">Advanced Vector Extensions, en Wikipedia <small>la historia de AVX, AVX2 y AVX-512 y qué procesadores los tienen, en inglés</small></a><a class="vid" href="https://v8.dev/features/simd" target="_blank" rel="noopener">Fast, portable SIMD in WebAssembly <small>el equipo de V8 explica WebAssembly SIMD con ejemplos, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/1902.08318" target="_blank" rel="noopener">Langdale y Lemire, «Parsing Gigabytes of JSON per Second» <small>el artículo de simdjson, en inglés</small></a><a class="vid" href="https://godbolt.org/" target="_blank" rel="noopener">Compiler Explorer <small>un sitio gratuito, sin registro, que compila fragmentos de C y muestra el ensamblador y los informes de vectorización de GCC y de Clang, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="06-lab-1"]');
+  const $=id=>raiz.querySelector('#p06a-'+id);
+  const nf=(n,d)=>n.toFixed(d).replace('.',',');
+  const mil=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+  const ANCHO=1920,ALTO=1080;
+  const foto=(x,y)=>0.7*((Math.floor(x/64)+Math.floor(y/64))%2)+0.3*x/ANCHO;
+  const lim=(v,a,b)=>v<a?a:(v>b?b:v);
+  function franja(y){
+    const cv=$('cv'),g=cv.getContext('2d'),im=g.createImageData(ANCHO,1);
+    for(let x=0;x<ANCHO;x++){const c=Math.round(255*foto(x,y));im.data[4*x]=c;im.data[4*x+1]=c;im.data[4*x+2]=c;im.data[4*x+3]=255;}
+    g.putImageData(im,0,0);
+  }
+  function pintar(){
+    const op=$('op').value,W=+$('w').value,x0=Math.min(+$('x').value,ANCHO-W),y=+$('y').value,u=+$('u').value,dx=+$('d').value;
+    $('x-o').textContent=x0;$('y-o').textContent=y;$('u-o').textContent=nf(u,2);$('d-o').textContent=dx;
+    $('ul').style.display=op==='mascara'?'':'none';$('dl').style.display=op==='limitar'?'':'none';
+    franja(y);
+    const ven=$('ven');ven.style.left=(100*x0/ANCHO)+'%';ven.style.width=(100*W/ANCHO)+'%';
+    const cols=[];for(let j=0;j<W;j++)cols.push(x0+j);
+    const fila=(nom,cel,cl)=>'<tr><th>'+nom+'</th>'+cel.map((c,j)=>'<td'+(cl?' class="'+(typeof cl==='function'?cl(j):cl)+'"':'')+'>'+c+'</td>').join('')+'</tr>';
+    let h='<tr><th>carril</th>'+cols.map((c,j)=>'<td><b>'+j+'</b></td>').join('')+'</tr>';
+    h+=fila('x',cols.map(c=>c),'');
+    let resumen='',instr='';
+    if(op==='mascara'){
+      const v=cols.map(c=>foto(c,y)),m=v.map(a=>a>u),ra=v.map(a=>a*0.5),rb=v.map(a=>a*2);
+      h+=fila('v (entrada)',v.map(a=>nf(a,3)),'p06a-in');
+      h+=fila('m = v &gt; '+nf(u,2),m.map(a=>a?1:0),j=>m[j]?'p06a-si':'p06a-ms');
+      h+=fila('a = v × 0,5 («sí»)',ra.map(a=>nf(a,3)),j=>m[j]?'p06a-si':'');
+      h+=fila('b = v × 2 («no»)',rb.map(a=>nf(a,3)),j=>m[j]?'':'p06a-no');
+      h+=fila('r = m ? a : b',v.map((a,j)=>nf(m[j]?ra[j]:rb[j],3)),'p06a-ou');
+      const n=m.filter(Boolean).length;
+      resumen='La condición se cumple en '+n+' de los '+W+' carriles'+(n===0?' (ninguno: aun así se calculan las dos ramas, y la mezcla descarta la «sí»).':n===W?' (todos: la mezcla descarta la rama «no»).':': la máscara mezcla las dos ramas carril por carril, y por eso el vector que cruza el borde cuesta lo mismo que uno que no lo cruza.');
+      instr='comparar, multiplicar dos veces y mezclar: 4 instrucciones vectoriales, 0 saltos';
+    }else if(op==='suma'){
+      const a=cols.map(c=>foto(c,y)),b=cols.map(c=>foto(c,Math.min(y+1,ALTO-1)));
+      h+=fila('fila y',a.map(t=>nf(t,3)),'p06a-in');
+      h+=fila('fila y + 1',b.map(t=>nf(t,3)),'p06a-in');
+      h+=fila('suma',a.map((t,j)=>nf(t+b[j],3)),'p06a-ou');
+      resumen='Una sola instrucción de suma vectorial hace '+W+' sumas. Para esto las '+W+' lecturas deben ser consecutivas en memoria: aquí lo son, porque los píxeles de una fila están uno al lado del otro.';
+      instr='2 cargas, 1 suma y 1 almacenamiento por vector';
+    }else if(op==='fma'){
+      const a=cols.map(c=>foto(c,y));
+      h+=fila('v (entrada)',a.map(t=>nf(t,3)),'p06a-in');
+      h+=fila('v × 0,9 + 0,05',a.map(t=>nf(t*0.9+0.05,3)),'p06a-ou');
+      resumen='La instrucción de multiplicar y sumar fusionada (FMA) hace la multiplicación y la suma de '+W+' píxeles en una sola instrucción y con un solo redondeo: cuenta como 2 operaciones por carril, y es por eso que el pico del procesador usa 2 FLOP por carril y por unidad.';
+      instr='1 carga, 1 FMA y 1 almacenamiento por vector: '+(2*W)+' operaciones en total';
+    }else{
+      const idx=cols.map(c=>c+dx),mx=idx.map(t=>Math.max(t,0)),mn=mx.map(t=>Math.min(t,ANCHO-1));
+      const fuera=idx.filter(t=>t<0||t>ANCHO-1).length;
+      h+=fila('x + dx',idx,j=>(idx[j]<0||idx[j]>ANCHO-1)?'p06a-no':'p06a-in');
+      h+=fila('max(x + dx, 0)',mx,'');
+      h+=fila('min(···, '+(ANCHO-1)+')',mn,'p06a-ou');
+      resumen=fuera?fuera+' de los '+W+' carriles se salen de la imagen y el min/max los deja en el píxel del borde, sin ningún if: así se escribe la función limitar() del filtro en versión vectorial. Mueve la posición a 0 o a '+(ANCHO-W)+' para ver los bordes.':'Todos los carriles quedan dentro de la imagen y el min/max no cambia nada. Mueve la posición hasta el borde (x = 0 o x = '+(ANCHO-W)+') para ver cómo se repite el píxel del borde.';
+      instr='1 máximo y 1 mínimo vectoriales (sin saltos): reemplazan a los 2 if de limitar()';
+    }
+    $('t').innerHTML=h;
+    const vec=Math.ceil(ANCHO/W);
+    $('out').innerHTML='<span>'+resumen+' Una fila de '+mil(ANCHO)+' píxeles necesita '+mil(ANCHO)+' pasos escalares o '+mil(vec)+' vectoriales de '+W+' carriles ('+(ANCHO%W===0?'sin sobrantes':'con '+(ANCHO%W)+' píxeles que sobran')+'). Por vector: '+instr+'.</span>';
+  }
+  ['op','w','x','y','u','d'].forEach(k=>$(k).addEventListener('input',pintar));
+  pintar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="06-lab-2"]');
+  const $=id=>raiz.querySelector('#p06b-'+id);
+  const nf=(n,d)=>n.toFixed(d).replace('.',',');
+  const mil=n=>String(n).replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+  const NOM=['x','y','z','vx','vy','vz','m','q'];
+  const OPS={avanzar:{r:[0,1,2,3,4,5],w:[0,1,2]},energia:{r:[3,4,5,6],w:[]},masa:{r:[6],w:[]}};
+  function pintar(){
+    const o=OPS[$('op').value],F=+$('f').value,W=+$('w').value,N=+$('n').value;
+    const k=o.r.length;
+    /* AoS: 4 partículas, cada una con F celdas */
+    let a='';
+    for(let p=0;p<4;p++){
+      a+='<div class="p06b-f"><span>partícula '+p+'</span><div class="p06b-c">';
+      for(let c=0;c<F;c++){const u=o.r.includes(c);a+='<i class="'+(c<8?(u?'u'+c:'no'):'no')+'" title="'+(c<8?NOM[c]:'otro')+'">'+(c<8?NOM[c]:'·')+'</i>';}
+      if(p===0){const n=Math.min(W,F);a+='<span class="p06b-carga" style="width:'+(n*22+1)+'px"></span>';}
+      a+='</div></div>';
+    }
+    a+='<div class="p06b-f"><span></span><em style="font-size:.78rem;color:var(--muted)">Una carga de '+W+' floats trae '+(W>=F?(W/F)+' partícula'+(W/F>1?'s':''):'solo '+W+' campos de una partícula')+': un valor de cada campo, no '+W+' valores del mismo campo.</em></div>';
+    $('aos').innerHTML=a;
+    let s='';
+    o.r.forEach(c=>{
+      s+='<div class="p06b-f"><span>'+NOM[c]+'[ ]</span><div class="p06b-c">';
+      for(let j=0;j<W*2;j++)s+='<i class="u'+c+(j>=W?' dim':'')+'">'+NOM[c]+'</i>';
+      s+='<span class="p06b-carga" style="width:'+(W*22+1)+'px"></span></div></div>';
+    });
+    s+='<div class="p06b-f"><span></span><em style="font-size:.78rem;color:var(--muted)">Cada carga trae '+W+' valores del mismo campo, de '+W+' partículas distintas: los carriles quedan llenos.</em></div>';
+    $('soa').innerHTML=s;
+    const cargasAoS=F,shuf=Math.round(k*Math.log2(W)),cargasSoA=k;
+    const MiB=1048576;
+    const lecA=N*F*4,escA=o.w.length?N*F*4:0,lecS=N*k*4,escS=N*o.w.length*4;
+    const tA=(lecA+escA)/MiB,tS=(lecS+escS)/MiB;
+    let t='<tr><th></th><th>AoS</th><th>SoA</th></tr>';
+    t+='<tr><th>Cargas vectoriales por cada '+W+' partículas</th><td>'+cargasAoS+'</td><td>'+cargasSoA+'</td></tr>';
+    t+='<tr><th>Reordenamientos por cada '+W+' partículas (estimación)</th><td>'+shuf+'</td><td>0</td></tr>';
+    t+='<tr><th>Bytes útiles de lo que se trae</th><td>'+nf(100*k/F,0)+' %</td><td>100 %</td></tr>';
+    t+='<tr><th>Tráfico con '+mil(N)+' partículas (MiB)</th><td>'+nf(tA,1)+'</td><td>'+nf(tS,1)+'</td></tr>';
+    $('t').innerHTML=t;
+    $('out').innerHTML='<span>La operación usa '+k+' de los '+F+' campos. En AoS cada '+W+' partículas piden '+cargasAoS+' cargas y unos '+shuf+' reordenamientos antes de poder operar; en SoA, '+cargasSoA+' cargas y ninguno. Con '+mil(N)+' partículas, AoS mueve '+nf(tA,1)+' MiB y SoA '+nf(tS,1)+' MiB: '+nf(tA/tS,1)+' veces menos'+(N<=4096?' (con tan pocas partículas todo cabe en la caché y el tráfico a la RAM no manda: lo que pesa son los reordenamientos).':' (con tantas partículas manda el ancho de banda de la memoria).')+'</span>';
+  }
+  ['op','f','w','n'].forEach(k=>$(k).addEventListener('input',pintar));
+  pintar();
+})();
+</script>
+</body>
+</html>

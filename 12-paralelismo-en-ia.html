@@ -1,0 +1,746 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paralelismo en la IA · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="paralelismo-en-ia">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 12 DE 12</span><h1>Paralelismo en el entrenamiento de modelos de IA</h1><p class="lede">Entrenar un modelo de 7.000 millones de parámetros con Adam pide 112 GB de memoria solo para guardar sus pesos, sus gradientes y el estado del optimizador, y una GPU (*Graphics Processing Unit*, unidad de procesamiento gráfico) de centro de datos de referencia, la A100 de 80 GB, tiene 80. Ninguna GPU alcanza, y aunque alcanzara, una sola tardaría años. Este capítulo reúne todo el curso: el allreduce (reducción de todos con todos, del capítulo 11) y el modelo de costo de la comunicación, los bloques de la multiplicación de matrices, la jerarquía de memoria y las burbujas de un pipeline, para ver cómo se reparte un entrenamiento entre cientos o miles de GPU. Hay tres maneras de partir el trabajo, datos, tensores y capas, una forma de repartir también la memoria, ZeRO (*Zero Redundancy Optimizer*, optimizador sin redundancia), y una red con dos velocidades que decide cuál va dónde.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Por qué un modelo grande no cabe en una GPU: pesos, gradientes, optimizador y activaciones (el entrenamiento en sí está en Aprendizaje profundo)</h2><div class="prose"><p>Este capítulo supone que ya viste entrenarse una red: cómo la retropropagación calcula los gradientes (<a href="https://aaramirez.github.io/aprendizaje-profundo/03-retropropagacion.html" target="_blank" rel="noopener">capítulo 3 de Aprendizaje profundo</a>), cómo Adam los usa para actualizar los pesos (<a href="https://aaramirez.github.io/aprendizaje-profundo/04-optimizacion.html" target="_blank" rel="noopener">capítulo 4</a>) y cómo se escribe eso en PyTorch (<a href="https://aaramirez.github.io/aprendizaje-profundo/10-pytorch.html" target="_blank" rel="noopener">capítulo 10</a>). Aquí solo nos importa <b>cuánta memoria y cuánto cálculo</b> pide cada paso, y qué se hace cuando una GPU (<i>Graphics Processing Unit</i>, unidad de procesamiento gráfico) no alcanza.</p></div><div class="analogia"><b>Imagínalo así</b><p>Una editorial prepara una enciclopedia de miles de páginas. Cada editor necesita la enciclopedia entera sobre su escritorio, una copia de las correcciones que va anotando, y un cuaderno con el historial de cambios de cada página para decidir cómo corregirla. Cuando la enciclopedia es tan grande que ni su copia cabe en un escritorio, hay tres salidas: repartir los capítulos entre editores, partir cada página entre dos editores que trabajan juntos, o que cada uno guarde solo un trozo del cuaderno y lo pida prestado cuando lo necesita. Eso, con otros nombres, es lo que hace este capítulo.</p></div><div class="prose"><p>Durante el entrenamiento, una GPU guarda cuatro cosas:</p><ol class="steps"><li><span><b>Los pesos</b> (<i>weights</i> o <i>parameters</i>): el modelo mismo.</span></li><li><span><b>Los gradientes</b> (<i>gradients</i>): uno por peso, que calcula el paso atrás.</span></li><li><span><b>El estado del optimizador</b> (<i>optimizer state</i>): para Adam, dos números más por peso, el <b>momento</b> (<i>momentum</i>, la media de los gradientes) y la <b>varianza</b> (<i>variance</i>, la media de sus cuadrados).</span></li><li><span><b>Las activaciones</b> (<i>activations</i>): los resultados intermedios del paso adelante, que el paso atrás necesita para calcular los gradientes.</span></li></ol><p>Las tres primeras tienen un tamaño que depende solo del número de parámetros, Ψ. Con <b>precisión mixta</b> (se explica en la sección 6) los pesos y los gradientes se guardan en 16 bits (FP16, <i>half precision</i>, media precisión; 2 bytes cada uno), y el optimizador trabaja en 32 bits (FP32, <i>single precision</i>, precisión simple): una <b>copia maestra</b> de los pesos (4 bytes), el momento (4) y la varianza (4). Suman 2 + 2 + 4 + 4 + 4 = <b>16 bytes por parámetro</b>, sin contar las activaciones; es la cuenta del artículo de ZeRO (Rajbhandari y otros, 2020), donde el estado del optimizador es el bloque K = 12.</p></div><figure class="fig fig-comparacion" id="12-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 330" style="min-width:740px" role="img" aria-label="Barra apilada de la memoria que pide entrenar un modelo de 7.000 millones de parámetros con precisión mixta y Adam: pesos FP16 14 GB, gradientes FP16 14 GB, copia maestra FP32 28 GB, momento 28 GB y varianza 28 GB, en total 112 GB, frente a los 80 GB de una GPU A100. Debajo, la misma cuenta repartida con ZeRO-3 entre 8 GPU: 14 GB por GPU. Las activaciones se suman aparte." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d1-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d1-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d1-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d1-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d1-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d1-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d1-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">LO QUE PIDE ENTRENAR 7.000 MILLONES DE PARÁMETROS (SIN ACTIVACIONES)</text>
+<text x="40" y="52" class="t t-s t-m" text-anchor="start">bytes por parámetro:</text>
+<rect x="40" y="66" width="91.0" height="70" rx="4" class="c-tra"/>
+<text x="85.5" y="92" class="t t-s t-b" text-anchor="middle">pesos FP16</text>
+<text x="85.5" y="110" class="t t-s" text-anchor="middle">14 GB</text>
+<text x="85.5" y="127" class="t t-s t-m t-mono" text-anchor="middle">2 B</text>
+<rect x="131.0" y="66" width="91.0" height="70" rx="4" class="c-red"/>
+<text x="176.5" y="92" class="t t-s t-b" text-anchor="middle">gradientes</text>
+<text x="176.5" y="110" class="t t-s" text-anchor="middle">14 GB</text>
+<text x="176.5" y="127" class="t t-s t-m t-mono" text-anchor="middle">2 B</text>
+<rect x="222.0" y="66" width="182.0" height="70" rx="4" class="c-fis"/>
+<text x="313.0" y="92" class="t t-s t-b" text-anchor="middle">copia FP32</text>
+<text x="313.0" y="110" class="t t-s" text-anchor="middle">28 GB</text>
+<text x="313.0" y="127" class="t t-s t-m t-mono" text-anchor="middle">4 B</text>
+<rect x="404.0" y="66" width="182.0" height="70" rx="4" class="c-enl"/>
+<text x="495.0" y="92" class="t t-s t-b" text-anchor="middle">momento</text>
+<text x="495.0" y="110" class="t t-s" text-anchor="middle">28 GB</text>
+<text x="495.0" y="127" class="t t-s t-m t-mono" text-anchor="middle">4 B</text>
+<rect x="586.0" y="66" width="182.0" height="70" rx="4" class="c-apl"/>
+<text x="677.0" y="92" class="t t-s t-b" text-anchor="middle">varianza</text>
+<text x="677.0" y="110" class="t t-s" text-anchor="middle">28 GB</text>
+<text x="677.0" y="127" class="t t-s t-m t-mono" text-anchor="middle">4 B</text>
+<text x="404.0" y="160" class="t t-s t-b" text-anchor="middle">112 GB = 7.000 M × 16 B</text>
+<path d="M40 146 L40 150 L768.0 150 L768.0 146" class="ln"/>
+<line x1="560.0" y1="56" x2="560.0" y2="148" class="ln ln-d s-warm" style="stroke-width:2"/>
+<text x="554.0" y="52" class="t t-s t-b k-warm" text-anchor="end">una A100: 80 GB</text>
+<text x="40" y="200" class="t t-s t-m" text-anchor="start">Con ZeRO-3 en 8 GPU (sección 5):</text>
+<rect x="40" y="210" width="91.0" height="40" rx="4" class="c-enl"/>
+<text x="85.5" y="235" class="t t-s t-b" text-anchor="middle">14 GB por GPU</text>
+<text x="141.0" y="235" class="t t-s" text-anchor="start">cabe en 80 GB con espacio para las activaciones</text>
+<text x="40" y="284" class="t t-s t-m" text-anchor="start">Las activaciones (lo que guarda el paso adelante para el paso atrás) se suman aparte: crecen con el lote y la longitud de la secuencia.</text>
+<text x="40" y="302" class="t t-s t-m" text-anchor="start">Dato de ZeRO (Rajbhandari y otros, 2020): 2Ψ + 2Ψ + KΨ = 16Ψ bytes, con K = 12 en la precisión mixta con Adam.</text>
+</svg></div><figcaption><b>Lo que pide entrenar 7.000 millones de parámetros.</b> Una barra horizontal apilada: pesos FP16 14 GB, gradientes FP16 14 GB, copia maestra FP32 28 GB, momento 28 GB y varianza 28 GB, en total 112 GB. Una línea naranja marca los 80 GB de una GPU A100: la barra se pasa. Debajo, la misma cuenta con ZeRO-3 entre 8 GPU: 14 GB por GPU, que cabe con espacio para las activaciones.</figcaption></figure><div class="prose"><p>Con esa cuenta, 1.300 millones de parámetros piden 20,8 GB, 7.000 millones piden 112 GB y 70.000 millones piden 1.120 GB. La GPU de referencia del capítulo es la <b>NVIDIA A100 de 80 GB</b>: según su hoja de datos tiene 80 GB de memoria HBM2e (<i>High Bandwidth Memory</i>, memoria de alto ancho de banda) con un ancho de banda de unos 2 TB/s (2.039 GB/s en la versión SXM de 80 GB, el formato de módulo que se monta directo en la placa del servidor), 312 TFLOP/s (billones de operaciones de punto flotante por segundo, <i>floating-point operations per second</i>, FLOP/s) en FP16 o BF16 con núcleos tensoriales (sin contar la versión con matrices dispersas, que declara el doble), 19,5 TFLOP/s en FP32 y 600 GB/s de NVLink (el enlace directo entre GPU de NVIDIA). Un modelo de 7.000 millones <b>no cabe</b>, aunque la GPU no hiciera nada más; uno de 70.000 millones necesita al menos 14 GPU solo para guardar su estado.</p><p>Las <b>activaciones</b> son el cuarto bloque y el más engañoso, porque crecen con el tamaño del lote y de la secuencia. Korthikanti y otros (2022) calculan, para una capa de transformador en 16 bits, s·b·h·(34 + 5·a·s/h) bytes, con s la longitud de la secuencia, b el tamaño del lote, h el ancho del modelo y a el número de cabezas de atención. Para una capa de la clase de los 7.000 millones (h = 4.096, a = 32, 32 capas) con una secuencia de s = 2.048 tokens (los trozos de texto, palabras o partes de palabra, que lee el modelo) y un lote de b = 1, son unos 956 MB por capa y <b>30,6 GB</b> en las 32 capas, para una sola muestra. El término 5·a·s/h, que viene de la matriz de atención de s × s, pesa más que todo lo demás junto: en la sección 6 veremos cómo quitarlo.</p><p>Hay una segunda razón para repartir: el tiempo. Una regla práctica dice que entrenar cuesta unos 6 FLOP por parámetro y por token (2 en el paso adelante y 4 en el atrás). Entrenar 7.000 millones de parámetros con un billón de tokens son 6 × 7 × 10⁹ × 10¹² = 4,2 × 10²² FLOP. Una A100 que mantiene el 40 % de su pico, unos 125 TFLOP/s, tardaría 3,4 × 10⁸ segundos: más de 10 años. Con 1.024 GPU y reparto perfecto, unos 4 días. Son estimaciones de orden de magnitud, no mediciones, y la segunda se parece a la ley de Gustafson: más GPU permiten un problema mayor, y el límite lo pone la comunicación. De ahí salen las secciones que siguen.</p></div></section>
+<section><h2>Paralelismo de datos y el <i>allreduce</i> de gradientes</h2><div class="prose"><p>La forma más simple de usar N GPU es el <b>paralelismo de datos</b> (<i>data parallelism</i>): cada GPU tiene una copia <b>completa</b> del modelo, y el lote de entrenamiento se reparte en N partes, una por GPU. Cada GPU hace el paso adelante y el atrás con su parte y obtiene gradientes <b>distintos</b>, porque sus datos son distintos. Antes de actualizar, hay que promediarlos: un <b>allreduce</b> de los gradientes (el del <a href="11-mpi.html">capítulo 11</a>, sección 4). Después del allreduce todas las GPU tienen el mismo gradiente, aplican el mismo paso de Adam y quedan con los mismos pesos. Es matemáticamente un entrenamiento con un lote N veces mayor.</p></div><figure class="fig fig-flujo" id="12-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:760px" role="img" aria-label="Un paso de entrenamiento con paralelismo de datos en cuatro GPU. Cada GPU: uno, recibe su cuarto del lote; dos, hace el paso adelante; tres, hace el paso atrás y obtiene gradientes locales distintos. Cuatro, todas ejecutan un allreduce de los gradientes y quedan con el mismo promedio. Cinco, cada una aplica el paso de Adam y los pesos quedan idénticos. Solo el paso cuatro usa la red." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d2-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d2-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d2-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d2-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d2-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">UN PASO CON PARALELISMO DE DATOS: CUATRO GPU CON EL MISMO MODELO</text>
+<rect x="30" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="100.0" y="52.5" class="t t-b" text-anchor="middle">GPU 0</text>
+<text x="100.0" y="67.5" class="t t-xs t-m" text-anchor="middle">modelo completo</text>
+<line x1="100" y1="76" x2="100" y2="450" class="vida"/>
+<rect x="195" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="265.0" y="52.5" class="t t-b" text-anchor="middle">GPU 1</text>
+<text x="265.0" y="67.5" class="t t-xs t-m" text-anchor="middle">modelo completo</text>
+<line x1="265" y1="76" x2="265" y2="450" class="vida"/>
+<rect x="360" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="430.0" y="52.5" class="t t-b" text-anchor="middle">GPU 2</text>
+<text x="430.0" y="67.5" class="t t-xs t-m" text-anchor="middle">modelo completo</text>
+<line x1="430" y1="76" x2="430" y2="450" class="vida"/>
+<rect x="525" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="595.0" y="52.5" class="t t-b" text-anchor="middle">GPU 3</text>
+<text x="595.0" y="67.5" class="t t-xs t-m" text-anchor="middle">modelo completo</text>
+<line x1="595" y1="76" x2="595" y2="450" class="vida"/>
+<rect x="30" y="104" width="140" height="34" rx="6" class="c-tra"/>
+<text x="100.0" y="125.0" class="t t-s" text-anchor="middle">① su cuarto del lote</text>
+<rect x="195" y="104" width="140" height="34" rx="6" class="c-tra"/>
+<text x="265.0" y="125.0" class="t t-s" text-anchor="middle">① su cuarto del lote</text>
+<rect x="360" y="104" width="140" height="34" rx="6" class="c-tra"/>
+<text x="430.0" y="125.0" class="t t-s" text-anchor="middle">① su cuarto del lote</text>
+<rect x="525" y="104" width="140" height="34" rx="6" class="c-tra"/>
+<text x="595.0" y="125.0" class="t t-s" text-anchor="middle">① su cuarto del lote</text>
+<rect x="30" y="158" width="140" height="34" rx="6" class="c-red"/>
+<text x="100.0" y="179.0" class="t t-s" text-anchor="middle">② adelante: pérdida</text>
+<rect x="195" y="158" width="140" height="34" rx="6" class="c-red"/>
+<text x="265.0" y="179.0" class="t t-s" text-anchor="middle">② adelante: pérdida</text>
+<rect x="360" y="158" width="140" height="34" rx="6" class="c-red"/>
+<text x="430.0" y="179.0" class="t t-s" text-anchor="middle">② adelante: pérdida</text>
+<rect x="525" y="158" width="140" height="34" rx="6" class="c-red"/>
+<text x="595.0" y="179.0" class="t t-s" text-anchor="middle">② adelante: pérdida</text>
+<rect x="30" y="212" width="140" height="34" rx="6" class="c-red"/>
+<text x="100.0" y="233.0" class="t t-s" text-anchor="middle">③ atrás: gradientes</text>
+<rect x="195" y="212" width="140" height="34" rx="6" class="c-red"/>
+<text x="265.0" y="233.0" class="t t-s" text-anchor="middle">③ atrás: gradientes</text>
+<rect x="360" y="212" width="140" height="34" rx="6" class="c-red"/>
+<text x="430.0" y="233.0" class="t t-s" text-anchor="middle">③ atrás: gradientes</text>
+<rect x="525" y="212" width="140" height="34" rx="6" class="c-red"/>
+<text x="595.0" y="233.0" class="t t-s" text-anchor="middle">③ atrás: gradientes</text>
+<rect x="30" y="270" width="640" height="60" rx="8" class="c-fis"/>
+<text x="350" y="294" class="t t-b" text-anchor="middle">④ allreduce de los gradientes (promedio de las 4 GPU)</text>
+<text x="350" y="314" class="t t-s" text-anchor="middle">anillo por NVLink o InfiniBand · al terminar, las 4 GPU tienen el mismo gradiente</text>
+<rect x="30" y="352" width="140" height="34" rx="6" class="c-enl"/>
+<text x="100.0" y="373.0" class="t t-s" text-anchor="middle">⑤ paso de Adam</text>
+<rect x="30" y="400" width="140" height="34" rx="6" class="caja"/>
+<text x="100.0" y="421.0" class="t t-s t-m" text-anchor="middle">pesos idénticos</text>
+<rect x="195" y="352" width="140" height="34" rx="6" class="c-enl"/>
+<text x="265.0" y="373.0" class="t t-s" text-anchor="middle">⑤ paso de Adam</text>
+<rect x="195" y="400" width="140" height="34" rx="6" class="caja"/>
+<text x="265.0" y="421.0" class="t t-s t-m" text-anchor="middle">pesos idénticos</text>
+<rect x="360" y="352" width="140" height="34" rx="6" class="c-enl"/>
+<text x="430.0" y="373.0" class="t t-s" text-anchor="middle">⑤ paso de Adam</text>
+<rect x="360" y="400" width="140" height="34" rx="6" class="caja"/>
+<text x="430.0" y="421.0" class="t t-s t-m" text-anchor="middle">pesos idénticos</text>
+<rect x="525" y="352" width="140" height="34" rx="6" class="c-enl"/>
+<text x="595.0" y="373.0" class="t t-s" text-anchor="middle">⑤ paso de Adam</text>
+<rect x="525" y="400" width="140" height="34" rx="6" class="caja"/>
+<text x="595.0" y="421.0" class="t t-s t-m" text-anchor="middle">pesos idénticos</text>
+<text x="690" y="124" class="t t-s t-b" text-anchor="start">Sin comunicación:</text>
+<text x="690" y="140" class="t t-s" text-anchor="start">cada GPU con sus datos.</text>
+<text x="690" y="226" class="t t-s" text-anchor="start">Los gradientes difieren</text>
+<text x="690" y="242" class="t t-s" text-anchor="start">porque los datos difieren.</text>
+<text x="690" y="292" class="t t-s t-b" text-anchor="start">Único paso que usa</text>
+<text x="690" y="308" class="t t-s t-mono" text-anchor="start">la red: 2(p−1)/p · 2Ψ B</text>
+<text x="690" y="370" class="t t-s" text-anchor="start">Mismo gradiente y mismo</text>
+<text x="690" y="386" class="t t-s" text-anchor="start">Adam: mismos pesos.</text>
+<text x="20" y="460" class="t t-s t-m" text-anchor="start">En la práctica el allreduce se parte en cubetas y empieza mientras el paso ③ sigue calculando las capas anteriores.</text>
+</svg></div><figcaption><b>Un paso con paralelismo de datos en 4 GPU.</b> Cuatro columnas, una por GPU, cada una con el modelo completo. ① Cada GPU recibe su cuarto del lote. ② Paso adelante: cada una calcula su pérdida. ③ Paso atrás: cada una obtiene gradientes locales, distintos. ④ Una banda ancha cruza las cuatro: el allreduce de los gradientes, por anillo, al final del cual todas tienen el mismo promedio. ⑤ Cada GPU aplica el paso de Adam y los pesos quedan idénticos. Solo el paso ④ usa la red; la cuenta de bytes es 2(p − 1)/p · 2Ψ.</figcaption></figure><div class="prose"><p>El costo de comunicación es el del anillo del capítulo 11. Con gradientes en 16 bits, el vector que se reduce mide 2Ψ bytes. Para 7.000 millones de parámetros son 14 GB, y con 8 GPU cada una envía 2 × 7/8 × 14 GB = 24,5 GB. Si el enlace dentro del nodo aporta 300 GB/s por sentido (la mitad de los 600 GB/s que da NVIDIA al sumar los dos sentidos), el modelo da <b>82 ms</b> como cota, y menos que eso no se puede. Si cada GPU tiene en el paso unos 4.096 tokens, su cálculo cuesta 6 × 7 × 10⁹ × 4.096 ≈ 1,7 × 10¹⁴ FLOP, unos 1,4 s a 125 TFLOP/s: la comunicación es alrededor del 6 %. Y con un truco, ni eso: el allreduce se parte en <b>cubetas</b> (<i>buckets</i>) de gradientes de unas capas y empieza apenas están listas, mientras el paso atrás sigue calculando las capas anteriores. Es la <b>superposición</b> (<i>overlap</i>) de comunicación y cálculo del capítulo 11, y es lo que hace <code>DistributedDataParallel</code> de PyTorch (Li y otros, 2020, que reportan una escalabilidad casi lineal hasta 256 GPU).</p><p>El paralelismo de datos es la primera estrategia que se prueba y resuelve el tiempo, pero <b>no ahorra memoria</b>: cada GPU guarda los 16 bytes por parámetro completos. Cuando el modelo no cabe en una GPU, hay que partirlo.</p></div></section>
+<section><h2>Paralelismo de tensores: partir una multiplicación de matrices entre GPU</h2><div class="prose"><p>En el <b>paralelismo de tensores</b> (<i>tensor parallelism</i>) cada multiplicación de matrices de una capa se parte entre varias GPU, de modo que cada una guarda y calcula una fracción de cada matriz de pesos. Es la idea de Megatron-LM (Shoeybi y otros, 2019), y se apoya en una propiedad del álgebra que viste en el <a href="10-multiplicacion-de-matrices.html">capítulo 10, Una multiplicación de matrices, optimizada paso a paso</a>: una multiplicación se puede partir por bloques.</p><p>Un bloque de un transformador tiene dos multiplicaciones seguidas, Y = GeLU(X · A) y Z = Y · B, donde GeLU (<i>Gaussian Error Linear Unit</i>, unidad lineal de error gaussiano) es la función de activación. Para dos GPU, A se parte <b>por columnas</b>, A = [A₁ A₂], y B <b>por filas</b>, B = [B₁; B₂]. Cada GPU recibe la misma X y calcula Yᵢ = GeLU(X · Aᵢ), que es la mitad de las columnas de Y, sin hablar con la otra (la función GeLU actúa elemento a elemento, así que se puede aplicar por separado). Luego multiplica por su trozo de B y obtiene Zᵢ = Yᵢ · Bᵢ, un resultado <b>parcial</b>. La Z verdadera es la suma Z₁ + Z₂: un <b>allreduce</b>.</p></div><figure class="fig fig-esquema" id="12-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 400" style="min-width:780px" role="img" aria-label="Paralelismo de tensores en un bloque de dos multiplicaciones, Y igual a GeLU de X por A, y Z igual a Y por B, repartido entre dos GPU. La matriz A se parte por columnas y la matriz B por filas. Cada GPU recibe la misma entrada X, calcula su parte de Y con A1 o A2, aplica GeLU sin hablar con la otra, y multiplica por su trozo de B para obtener un resultado parcial Z1 o Z2. Un allreduce suma los dos parciales y da Z." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d3-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d3-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d3-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d3-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">PARALELISMO DE TENSORES: PARTIR DOS MULTIPLICACIONES ENTRE 2 GPU</text>
+<text x="20" y="48" class="t t-s t-mono t-b" text-anchor="start">Y = GeLU(X · A)      Z = Y · B</text>
+<rect x="20" y="160" width="70" height="60" rx="6" class="c-tra"/>
+<text x="55.0" y="186.5" class="t t-b" text-anchor="middle">X</text>
+<text x="55.0" y="201.5" class="t t-xs t-m" text-anchor="middle">copiada</text>
+<rect x="125" y="70" width="545" height="100" rx="8" class="caja"/>
+<text x="135" y="88" class="t t-s t-b" text-anchor="start">GPU 0</text>
+<rect x="135" y="104" width="120" height="50" rx="6" class="c-red"/>
+<text x="195.0" y="125.5" class="t t-s" text-anchor="middle">A1: la 1ª mitad</text>
+<text x="195.0" y="140.5" class="t t-xs t-m" text-anchor="middle">de las columnas</text>
+<line x1="255" y1="129" x2="273" y2="129" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="273" y="104" width="56" height="50" rx="6" class="c-fis"/>
+<text x="301.0" y="133.0" class="t t-s" text-anchor="middle">GeLU</text>
+<line x1="329" y1="129" x2="347" y2="129" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="347" y="104" width="46" height="50" rx="6" class="c-enl"/>
+<text x="370.0" y="133.0" class="t t-s t-b" text-anchor="middle">Y1</text>
+<line x1="393" y1="129" x2="411" y2="129" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="411" y="104" width="120" height="50" rx="6" class="c-red"/>
+<text x="471.0" y="125.5" class="t t-s" text-anchor="middle">B1: la 1ª mitad</text>
+<text x="471.0" y="140.5" class="t t-xs t-m" text-anchor="middle">de las filas</text>
+<line x1="531" y1="129" x2="549" y2="129" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="549" y="104" width="60" height="50" rx="6" class="c-apl"/>
+<text x="579.0" y="125.5" class="t t-s t-b" text-anchor="middle">Z1</text>
+<text x="579.0" y="140.5" class="t t-xs t-m" text-anchor="middle">parcial</text>
+<line x1="90" y1="190" x2="133" y2="129" class="ln" marker-end="url(#p12d3-m)"/>
+<line x1="611" y1="129" x2="703" y2="195" class="ln s-apl" style="stroke-width:2" marker-end="url(#p12d3-apl)"/>
+<rect x="125" y="240" width="545" height="100" rx="8" class="caja"/>
+<text x="135" y="258" class="t t-s t-b" text-anchor="start">GPU 1</text>
+<rect x="135" y="274" width="120" height="50" rx="6" class="c-red"/>
+<text x="195.0" y="295.5" class="t t-s" text-anchor="middle">A2: la 2ª mitad</text>
+<text x="195.0" y="310.5" class="t t-xs t-m" text-anchor="middle">de las columnas</text>
+<line x1="255" y1="299" x2="273" y2="299" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="273" y="274" width="56" height="50" rx="6" class="c-fis"/>
+<text x="301.0" y="303.0" class="t t-s" text-anchor="middle">GeLU</text>
+<line x1="329" y1="299" x2="347" y2="299" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="347" y="274" width="46" height="50" rx="6" class="c-enl"/>
+<text x="370.0" y="303.0" class="t t-s t-b" text-anchor="middle">Y2</text>
+<line x1="393" y1="299" x2="411" y2="299" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="411" y="274" width="120" height="50" rx="6" class="c-red"/>
+<text x="471.0" y="295.5" class="t t-s" text-anchor="middle">B2: la 2ª mitad</text>
+<text x="471.0" y="310.5" class="t t-xs t-m" text-anchor="middle">de las filas</text>
+<line x1="531" y1="299" x2="549" y2="299" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="549" y="274" width="60" height="50" rx="6" class="c-apl"/>
+<text x="579.0" y="295.5" class="t t-s t-b" text-anchor="middle">Z2</text>
+<text x="579.0" y="310.5" class="t t-xs t-m" text-anchor="middle">parcial</text>
+<line x1="90" y1="190" x2="133" y2="299" class="ln" marker-end="url(#p12d3-m)"/>
+<line x1="611" y1="299" x2="703" y2="205" class="ln s-apl" style="stroke-width:2" marker-end="url(#p12d3-apl)"/>
+<rect x="705" y="160" width="70" height="70" rx="6" class="c-fis"/>
+<text x="740.0" y="191.5" class="t t-s t-b" text-anchor="middle">allreduce</text>
+<text x="740.0" y="206.5" class="t t-s" text-anchor="middle">suma</text>
+<line x1="775" y1="195" x2="800" y2="195" class="ln" marker-end="url(#p12d3-m)"/>
+<rect x="800" y="175" width="40" height="40" rx="6" class="c-apl"/>
+<text x="820.0" y="199.0" class="t t-b" text-anchor="middle">Z</text>
+<text x="20" y="372" class="t t-s t-m" text-anchor="start">A se parte por columnas y B por filas: cada GPU calcula su parte sin hablar con la otra. Solo al final se suman los parciales.</text>
+<text x="20" y="390" class="t t-s t-m" text-anchor="start">Hay un allreduce por bloque en el paso adelante y otro, simétrico, en el paso atrás (Megatron-LM, Shoeybi y otros, 2019).</text>
+</svg></div><figcaption><b>Paralelismo de tensores en un bloque de dos multiplicaciones.</b> A la izquierda, la entrada X copiada en las dos GPU. Cada GPU, en una fila: su mitad de A (columnas), la función GeLU, su mitad Yᵢ del resultado, su mitad de B (filas) y su resultado parcial Zᵢ. A la derecha, un allreduce suma los dos parciales y da Z. Al pie: en el paso adelante hay un allreduce por bloque y, en el paso atrás, otro simétrico.</figcaption></figure><div class="prose"><p>La atención se parte igual, por <b>cabezas</b>: cada GPU se queda con una parte de las cabezas de atención, que son independientes. En todo el bloque de transformador hay <b>dos allreduce en el paso adelante y dos en el atrás</b> por capa (Shoeybi y otros, 2019). Y su tamaño es el de las activaciones de la capa, b · s · h elementos: con b = 1, s = 2.048 y h = 4.096 en 16 bits son 16,8 MB.</p><p>Esos allreduce están en el camino crítico: la capa siguiente no puede empezar sin el resultado. Con t = 8 GPU en un nodo y 300 GB/s por sentido, el modelo del capítulo 11 da 2 × 7/8 × 16,8 MB / 300 GB/s ≈ 98 µs cada uno; las 32 capas hacen 64 en el paso adelante, unos 6 ms, frente a unos 29 ms de cálculo por GPU (2 × 7 × 10⁹ × 2.048 / 8 FLOP a 125 TFLOP/s). Es un costo del 22 %, tolerable. Si esos mismos allreduce cruzaran enlaces de 25 GB/s entre nodos, tardarían 12 veces más, unos 75 ms, más del doble que el cálculo. De ahí la regla: <b>el paralelismo de tensores va dentro de un nodo</b>, sobre NVLink (sección 7). Las cifras de este párrafo son del modelo, no mediciones.</p></div></section>
+<section><h2>Paralelismo de <i>pipeline</i> y las burbujas</h2><div class="prose"><p>El <b>paralelismo de <i>pipeline</b></i> (<i>pipeline parallelism</i>) parte el modelo <b>por capas</b>: las primeras capas van a la GPU 0, las siguientes a la GPU 1, y así. Cada GPU es una <b>etapa</b> (<i>stage</i>) y solo guarda sus capas. Lo único que viaja entre etapas son las activaciones de la frontera, b · s · h elementos (los mismos 16,8 MB de arriba, una sola vez por etapa y por microlote, en un envío punto a punto), mucho menos tráfico que un allreduce por capa. Por eso el <i>pipeline</i> tolera una red más lenta y se usa entre nodos.</p><p>El problema es que las etapas dependen unas de otras: la GPU 1 no puede empezar hasta que la 0 termine. Si el lote entero pasa por el <i>pipeline</i> de una vez, en cada instante trabaja <b>una sola</b> GPU. GPipe (Huang y otros, 2018) lo arregla partiendo el lote en <b>microlotes</b> (<i>micro-batches</i>): apenas la GPU 0 termina el microlote 1 lo pasa a la GPU 1 y empieza el 2, y así las etapas trabajan a la vez en microlotes distintos, como las etapas de una línea de montaje (la misma idea de la segmentación del <a href="https://aaramirez.github.io/arquitectura-del-computador/09-segmentacion.html" target="_blank" rel="noopener">capítulo 9 de Arquitectura</a>, pero con capas de red en lugar de instrucciones). Cuando todos los pasos adelante terminan, vienen los pasos atrás, en sentido contrario.</p></div><figure class="fig fig-esquema" id="12-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 330" style="min-width:780px" role="img" aria-label="Calendario de un pipeline de 4 etapas con 8 microlotes, estilo GPipe, en 22 casillas de tiempo. Cada fila es una GPU. Los pasos adelante, en azul, numerados del 1 al 8, forman una diagonal que tarda 11 casillas; después los pasos atrás, en naranja, forman otra diagonal de 11. Cada GPU trabaja 16 casillas y descansa 6: la burbuja es 6 de 22, el 27,3 por ciento, igual a (p menos 1) entre (m más p menos 1)." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d4-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d4-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d4-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d4-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d4-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d4-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d4-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">PIPELINE DE 4 ETAPAS Y 8 MICROLOTES: EL CALENDARIO Y SU BURBUJA</text>
+<text x="92" y="52" class="t t-xs t-b k-red" text-anchor="start">adelante (F)</text>
+<text x="444" y="52" class="t t-xs t-b k-fis" text-anchor="start">atrás (B)</text>
+<text x="20" y="96" class="t t-s t-b" text-anchor="start">GPU 0</text>
+<rect x="92" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="107.0" y="95" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="124" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="139.0" y="95" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="156" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="171.0" y="95" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="188" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="203.0" y="95" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="220" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="235.0" y="95" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="252" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="267.0" y="95" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="284" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="299.0" y="95" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="316" y="74" width="30" height="34" rx="3" class="c-red"/>
+<text x="331.0" y="95" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="348" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="380" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="412" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="444" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="476" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="508" y="74" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="540" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="555.0" y="95" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="572" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="587.0" y="95" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="604" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="619.0" y="95" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="636" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="651.0" y="95" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="668" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="683.0" y="95" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="700" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="715.0" y="95" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="732" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="747.0" y="95" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="764" y="74" width="30" height="34" rx="3" class="c-fis"/>
+<text x="779.0" y="95" class="t t-s t-b" text-anchor="middle">8</text>
+<text x="20" y="136" class="t t-s t-b" text-anchor="start">GPU 1</text>
+<rect x="92" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="124" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="139.0" y="135" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="156" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="171.0" y="135" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="188" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="203.0" y="135" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="220" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="235.0" y="135" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="252" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="267.0" y="135" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="284" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="299.0" y="135" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="316" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="331.0" y="135" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="348" y="114" width="30" height="34" rx="3" class="c-red"/>
+<text x="363.0" y="135" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="380" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="412" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="444" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="476" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="508" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="523.0" y="135" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="540" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="555.0" y="135" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="572" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="587.0" y="135" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="604" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="619.0" y="135" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="636" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="651.0" y="135" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="668" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="683.0" y="135" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="700" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="715.0" y="135" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="732" y="114" width="30" height="34" rx="3" class="c-fis"/>
+<text x="747.0" y="135" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="764" y="114" width="30" height="34" rx="3" class="caja apagado"/>
+<text x="20" y="176" class="t t-s t-b" text-anchor="start">GPU 2</text>
+<rect x="92" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="124" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="156" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="171.0" y="175" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="188" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="203.0" y="175" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="220" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="235.0" y="175" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="252" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="267.0" y="175" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="284" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="299.0" y="175" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="316" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="331.0" y="175" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="348" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="363.0" y="175" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="380" y="154" width="30" height="34" rx="3" class="c-red"/>
+<text x="395.0" y="175" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="412" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="444" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="476" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="491.0" y="175" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="508" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="523.0" y="175" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="540" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="555.0" y="175" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="572" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="587.0" y="175" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="604" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="619.0" y="175" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="636" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="651.0" y="175" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="668" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="683.0" y="175" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="700" y="154" width="30" height="34" rx="3" class="c-fis"/>
+<text x="715.0" y="175" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="732" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="764" y="154" width="30" height="34" rx="3" class="caja apagado"/>
+<text x="20" y="216" class="t t-s t-b" text-anchor="start">GPU 3</text>
+<rect x="92" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="124" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="156" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="188" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="203.0" y="215" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="220" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="235.0" y="215" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="252" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="267.0" y="215" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="284" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="299.0" y="215" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="316" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="331.0" y="215" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="348" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="363.0" y="215" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="380" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="395.0" y="215" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="412" y="194" width="30" height="34" rx="3" class="c-red"/>
+<text x="427.0" y="215" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="444" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="459.0" y="215" class="t t-s t-b" text-anchor="middle">1</text>
+<rect x="476" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="491.0" y="215" class="t t-s t-b" text-anchor="middle">2</text>
+<rect x="508" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="523.0" y="215" class="t t-s t-b" text-anchor="middle">3</text>
+<rect x="540" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="555.0" y="215" class="t t-s t-b" text-anchor="middle">4</text>
+<rect x="572" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="587.0" y="215" class="t t-s t-b" text-anchor="middle">5</text>
+<rect x="604" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="619.0" y="215" class="t t-s t-b" text-anchor="middle">6</text>
+<rect x="636" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="651.0" y="215" class="t t-s t-b" text-anchor="middle">7</text>
+<rect x="668" y="194" width="30" height="34" rx="3" class="c-fis"/>
+<text x="683.0" y="215" class="t t-s t-b" text-anchor="middle">8</text>
+<rect x="700" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="732" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<rect x="764" y="194" width="30" height="34" rx="3" class="caja apagado"/>
+<text x="92" y="254" class="t t-s" text-anchor="start">Cada GPU trabaja 16 casillas de 22 y descansa 6 (las grises).</text>
+<text x="92" y="274" class="t t-s t-b" text-anchor="start">Burbuja = (p − 1)/(m + p − 1) = 3/11 = 27,3 %.</text>
+<text x="92" y="294" class="t t-s t-m" text-anchor="start">Con más microlotes la diagonal es más corta frente al trabajo útil: m = 32 baja la burbuja a 8,6 %.</text>
+<text x="92" y="314" class="t t-s t-m" text-anchor="start">El número de cada casilla es el microlote; el paso atrás de cada microlote empieza en la última GPU.</text>
+</svg></div><figcaption><b>Calendario de un pipeline de 4 etapas con 8 microlotes.</b> Una fila por GPU y 22 columnas de tiempo. Los pasos adelante (azul, numerados 1 a 8) forman una diagonal que tarda 11 casillas; después, los pasos atrás (naranja) forman otra de 11. Cada GPU trabaja 16 casillas y descansa 6, las casillas grises: la burbuja es 6 de 22, el 27,3 %.</figcaption></figure><div class="prose"><p>Mientras la diagonal se llena y se vacía, hay GPU sin trabajo: la <b>burbuja</b> (<i>bubble</i>). Con p etapas y m microlotes, la fracción de tiempo perdida es</p><p><code>burbuja = (p − 1) / (m + p − 1)</code></p><p>Con p = 4 etapas: un solo microlote deja ociosas a las GPU el 75,0 % del tiempo; con 4 microlotes, el 42,9 %; con <b>8</b>, el <b>27,3 %</b>; con 32, el 8,6 %. Con p = 8 y m = 8 la burbuja es del 46,7 %. Más microlotes la reducen, hasta donde el lote total lo permita y siempre que cada microlote siga siendo lo bastante grande para ocupar la GPU. GPipe observó que la burbuja es despreciable cuando m ≥ 4 × p.</p></div><div class="lab" id="12-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Burbujas del <i>pipeline</i>: mueve el número de etapas y de microlotes y mira el tiempo ocioso de cada GPU</h3></div><p class="hint">Con p = 4 y m = 8 la burbuja es 6 de 22 casillas, 27,3 %. Sube m a 32 y baja a 8,6 %. Con m = 1 solo trabaja una GPU a la vez. Cambia el calendario a 1F1B (un adelante y un atrás alternados): la burbuja es la misma, pero mira cuántos microlotes guarda a la vez la primera etapa.</p><style>
+[id="12-lab-2"] svg.c12b-g{width:100%;height:auto;display:block;background:var(--card);border-radius:8px}
+[id="12-lab-2"] .c12b-g text{font:600 10px var(--f-mono);fill:var(--ink);text-anchor:middle}
+[id="12-lab-2"] .c12b-g .e{font:700 11px var(--f-display);text-anchor:start}
+[id="12-lab-2"] .c12b-g .F{fill:var(--c-red-s);stroke:var(--c-red);stroke-width:1}
+[id="12-lab-2"] .c12b-g .B{fill:var(--c-fis-s);stroke:var(--c-fis);stroke-width:1}
+[id="12-lab-2"] .c12b-g .I{fill:var(--line);fill-opacity:.45}
+[id="12-lab-2"] .c12b-ley{display:flex;flex-wrap:wrap;gap:6px 16px;font:500 .84rem var(--f-display)}
+[id="12-lab-2"] .c12b-ley span{display:flex;align-items:center;gap:6px}
+[id="12-lab-2"] .c12b-ley i{width:12px;height:12px;border-radius:3px;display:block}
+[id="12-lab-2"] table.c12b-t{border-collapse:collapse;font:500 .82rem var(--f-mono);width:100%}
+[id="12-lab-2"] table.c12b-t td,[id="12-lab-2"] table.c12b-t th{border-bottom:1px solid var(--line);padding:3px 6px;text-align:right}
+[id="12-lab-2"] table.c12b-t th{font:700 .72rem var(--f-display);color:var(--muted)}
+[id="12-lab-2"] table.c12b-t tr.act td{background:var(--accent-soft);font-weight:700}
+</style>
+<div class="opciones">
+  <label>Calendario (GPipe: todos los adelante y luego los atrás; 1F1B: uno y uno)
+    <select id="c12b-cal"><option value="g" selected>GPipe</option><option value="o">1F1B (alternado)</option></select>
+  </label>
+</div>
+<div class="ctls">
+  <div class="ctl"><label for="c12b-p">Etapas (p, una GPU cada una)</label><output id="c12b-p-o"></output><input type="range" id="c12b-p" min="2" max="16" step="1" value="4"></div>
+  <div class="ctl"><label for="c12b-m">Microlotes (m)</label><output id="c12b-m-o"></output><input type="range" id="c12b-m" min="1" max="64" step="1" value="8"></div>
+</div>
+<svg class="c12b-g" id="c12b-svg" viewBox="0 0 800 200" role="img" aria-label="Calendario del pipeline: una fila por GPU y una columna por unidad de tiempo; en azul los pasos adelante, en naranja los pasos atrás y en gris el tiempo ocioso"></svg>
+<div class="c12b-ley" aria-hidden="true"><span><i style="background:var(--c-red-s);border:1px solid var(--c-red)"></i>paso adelante (F)</span><span><i style="background:var(--c-fis-s);border:1px solid var(--c-fis)"></i>paso atrás (B)</span><span><i style="background:var(--line);opacity:.6"></i>tiempo ocioso (burbuja)</span></div>
+<table class="c12b-t" id="c12b-tab" aria-hidden="true"></table>
+<div class="readout texto" id="c12b-out" aria-live="polite"></div>
+<p class="hint">Cada casilla es el tiempo de un microlote en una etapa, con el paso atrás del mismo costo que el adelante (en la práctica cuesta cerca del doble, y la fracción ociosa no cambia). La burbuja es (p − 1)/(m + p − 1). Con 1F1B la burbuja es la misma, pero cada etapa guarda las activaciones de menos microlotes a la vez.</p></div><div class="prose"><p>Hay variantes. El calendario <b>1F1B</b> (<i>one forward, one backward</i>, de PipeDream) alterna un paso adelante y uno atrás en cuanto puede: tiene la misma burbuja, pero la primera etapa guarda las activaciones de a lo sumo p microlotes en lugar de los m de GPipe. El calendario <b>intercalado</b> (<i>interleaved</i>) de Megatron-LM (Narayanan y otros, 2021) le da a cada GPU varios trozos pequeños del modelo en lugar de uno grande y reduce la burbuja a cambio de más comunicación.</p></div></section>
+<section><h2>ZeRO y FSDP: repartir el estado del optimizador</h2><div class="prose"><p>El paralelismo de datos no ahorra memoria porque las N GPU guardan <b>copias idénticas</b> de los 16 bytes por parámetro. ZeRO (Rajbhandari y otros, 2020) elimina esa redundancia <b>repartiendo</b> el estado entre las GPU de datos, en tres etapas acumulativas:</p><ul><li><b>ZeRO-1</b> reparte el <b>estado del optimizador</b>, el bloque más grande (12 de 16 bytes). Cada GPU actualiza solo su trozo.</li><li><b>ZeRO-2</b> reparte además los <b>gradientes</b>: en lugar de un allreduce, cada GPU recibe solo la suma de su trozo, es decir, un <i>reduce-scatter</i> (reducir y repartir).</li><li><b>ZeRO-3</b> reparte también los <b>pesos</b>. Antes de calcular una capa, las GPU reúnen sus trozos con un <i>all-gather</i> (recolectar de todos: cada GPU termina con todos los trozos), la usan y la sueltan (el segundo diagrama de esta sección sigue una capa paso a paso).</li></ul></div><figure class="fig fig-comparacion" id="12-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 360" style="min-width:760px" role="img" aria-label="Memoria por GPU de un modelo de 7.500 millones de parámetros con 64 GPU de paralelismo de datos, según el artículo de ZeRO. Datos puros: 120 GB, de ellos 15 de pesos, 15 de gradientes y 90 de estado de Adam. ZeRO-1 reparte el estado: 31,4 GB. ZeRO-2 reparte además los gradientes: 16,6 GB. ZeRO-3 reparte también los pesos: 1,88 GB. El volumen de comunicación por paso es 2Ψ en las tres primeras y 3Ψ en la última." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d5-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d5-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d5-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">ZERO: LA MEMORIA POR GPU BAJA AL REPARTIR CADA PIEZA (Ψ = 7,5 MIL MILLONES, 64 GPU)</text>
+<rect x="240" y="38" width="12" height="12" rx="2" class="c-tra"/>
+<text x="258" y="49" class="t t-s" text-anchor="start">pesos FP16</text>
+<rect x="390" y="38" width="12" height="12" rx="2" class="c-red"/>
+<text x="408" y="49" class="t t-s" text-anchor="start">gradientes FP16</text>
+<rect x="540" y="38" width="12" height="12" rx="2" class="c-fis"/>
+<text x="558" y="49" class="t t-s" text-anchor="start">estado de Adam</text>
+<text x="780" y="76" class="t t-xs t-b t-m" text-anchor="middle">COMUNICACIÓN</text>
+<text x="780" y="90" class="t t-xs t-m" text-anchor="middle">por paso</text>
+<text x="20" y="134" class="t t-s t-b" text-anchor="start">Datos (todo replicado)</text>
+<rect x="240" y="108" width="50.0" height="38" rx="2" class="c-tra"/>
+<rect x="290.0" y="108" width="50.0" height="38" rx="2" class="c-red"/>
+<rect x="340.0" y="108" width="300.0" height="38" rx="2" class="c-fis"/>
+<text x="648.0" y="132" class="t t-s t-mono t-b" text-anchor="start">120,0 GB</text>
+<text x="780" y="132" class="t t-s t-b t-mono" text-anchor="middle">2Ψ</text>
+<text x="20" y="192" class="t t-s t-b" text-anchor="start">ZeRO-1: reparte el estado</text>
+<rect x="240" y="166" width="50.0" height="38" rx="2" class="c-tra"/>
+<rect x="290.0" y="166" width="50.0" height="38" rx="2" class="c-red"/>
+<rect x="340.0" y="166" width="4.69" height="38" rx="2" class="c-fis"/>
+<text x="352.7" y="190" class="t t-s t-mono t-b" text-anchor="start">31,4 GB  (÷3,8)</text>
+<text x="780" y="190" class="t t-s t-b t-mono" text-anchor="middle">2Ψ</text>
+<text x="20" y="250" class="t t-s t-b" text-anchor="start">ZeRO-2: + los gradientes</text>
+<rect x="240" y="224" width="50.0" height="38" rx="2" class="c-tra"/>
+<rect x="290.0" y="224" width="0.78" height="38" rx="2" class="c-red"/>
+<rect x="290.8" y="224" width="4.69" height="38" rx="2" class="c-fis"/>
+<text x="303.5" y="248" class="t t-s t-mono t-b" text-anchor="start">16,6 GB  (÷7,2)</text>
+<text x="780" y="248" class="t t-s t-b t-mono" text-anchor="middle">2Ψ</text>
+<text x="20" y="308" class="t t-s t-b" text-anchor="start">ZeRO-3 / FSDP: + los pesos</text>
+<rect x="240" y="282" width="0.78" height="38" rx="2" class="c-tra"/>
+<rect x="240.8" y="282" width="0.78" height="38" rx="2" class="c-red"/>
+<rect x="241.6" y="282" width="4.69" height="38" rx="2" class="c-fis"/>
+<text x="254.2" y="306" class="t t-s t-mono t-b" text-anchor="start">1,88 GB  (÷64,0)</text>
+<text x="780" y="306" class="t t-s t-b t-mono" text-anchor="middle">3Ψ</text>
+<text x="20" y="350" class="t t-s t-m" text-anchor="start">ZeRO-3 deja 1,88 GB = 16 B × 7,5 mil millones / 64. Cifras del artículo de ZeRO (2020), figura 1 y tabla 1.</text>
+</svg></div><figcaption><b>La memoria por GPU baja al repartir cada pieza.</b> Barras apiladas para un modelo de 7.500 millones de parámetros con 64 GPU de datos: datos puros, 120 GB (15 de pesos, 15 de gradientes, 90 de estado de Adam); ZeRO-1, 31,4 GB; ZeRO-2, 16,6 GB; ZeRO-3, 1,88 GB. A la derecha, el volumen de comunicación por paso: 2Ψ en las tres primeras y 3Ψ en ZeRO-3. Cifras del artículo de ZeRO.</figcaption></figure><figure class="fig fig-flujo" id="12-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 560" style="min-width:760px" role="img" aria-label="Flujo de ZeRO-3 en cuatro GPU para una capa. Cada GPU guarda solo un cuarto de los pesos. Uno, un all-gather de los pesos de la capa: cada GPU aporta su cuarto y todas quedan con la capa completa. Dos, cada GPU hace el paso adelante de la capa con su parte del lote. Tres, cada GPU suelta los tres cuartos ajenos. Cuatro, en el paso atrás, otro all-gather de los pesos de la capa. Cinco, cada GPU calcula los gradientes de la capa. Seis, un reduce-scatter: cada GPU se queda con la suma de su cuarto de gradientes y suelta los pesos ajenos. Siete, cada GPU aplica Adam solo a su cuarto. Total por paso de entrenamiento: tres Psi, uno por cada all-gather y uno por el reduce-scatter." xmlns="http://www.w3.org/2000/svg">
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">ZERO-3: LOS PESOS DE UNA CAPA APARECEN, SE USAN Y SE SUELTAN</text>
+<rect x="30" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="100" y="52.5" class="t t-b" text-anchor="middle">GPU 0</text>
+<text x="100" y="67.5" class="t t-xs t-m" text-anchor="middle">guarda ¼ de los pesos</text>
+<line x1="100" y1="76" x2="100" y2="520" class="vida"/>
+<rect x="195" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="265" y="52.5" class="t t-b" text-anchor="middle">GPU 1</text>
+<text x="265" y="67.5" class="t t-xs t-m" text-anchor="middle">guarda ¼ de los pesos</text>
+<line x1="265" y1="76" x2="265" y2="520" class="vida"/>
+<rect x="360" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="430" y="52.5" class="t t-b" text-anchor="middle">GPU 2</text>
+<text x="430" y="67.5" class="t t-xs t-m" text-anchor="middle">guarda ¼ de los pesos</text>
+<line x1="430" y1="76" x2="430" y2="520" class="vida"/>
+<rect x="525" y="36" width="140" height="40" rx="6" class="c-red"/>
+<text x="595" y="52.5" class="t t-b" text-anchor="middle">GPU 3</text>
+<text x="595" y="67.5" class="t t-xs t-m" text-anchor="middle">guarda ¼ de los pesos</text>
+<line x1="595" y1="76" x2="595" y2="520" class="vida"/>
+<rect x="30" y="92" width="640" height="60" rx="8" class="c-fis"/>
+<text x="350" y="114" class="t t-b" text-anchor="middle">① all-gather de los pesos de la capa</text>
+<text x="350" y="134" class="t t-s" text-anchor="middle">cada GPU aporta su cuarto: todas tienen la capa completa</text>
+<rect x="30" y="172" width="140" height="34" rx="6" class="c-red"/>
+<text x="100" y="193" class="t t-s" text-anchor="middle">② adelante con la capa</text>
+<rect x="195" y="172" width="140" height="34" rx="6" class="c-red"/>
+<text x="265" y="193" class="t t-s" text-anchor="middle">② adelante con la capa</text>
+<rect x="360" y="172" width="140" height="34" rx="6" class="c-red"/>
+<text x="430" y="193" class="t t-s" text-anchor="middle">② adelante con la capa</text>
+<rect x="525" y="172" width="140" height="34" rx="6" class="c-red"/>
+<text x="595" y="193" class="t t-s" text-anchor="middle">② adelante con la capa</text>
+<rect x="30" y="220" width="140" height="34" rx="6" class="caja"/>
+<text x="100" y="241" class="t t-s t-m" text-anchor="middle">③ suelta los ¾ ajenos</text>
+<rect x="195" y="220" width="140" height="34" rx="6" class="caja"/>
+<text x="265" y="241" class="t t-s t-m" text-anchor="middle">③ suelta los ¾ ajenos</text>
+<rect x="360" y="220" width="140" height="34" rx="6" class="caja"/>
+<text x="430" y="241" class="t t-s t-m" text-anchor="middle">③ suelta los ¾ ajenos</text>
+<rect x="525" y="220" width="140" height="34" rx="6" class="caja"/>
+<text x="595" y="241" class="t t-s t-m" text-anchor="middle">③ suelta los ¾ ajenos</text>
+<rect x="30" y="276" width="640" height="60" rx="8" class="c-fis"/>
+<text x="350" y="298" class="t t-b" text-anchor="middle">④ all-gather de los pesos de la capa (otra vez)</text>
+<text x="350" y="318" class="t t-s" text-anchor="middle">el paso atrás necesita la capa completa de nuevo</text>
+<rect x="30" y="356" width="140" height="34" rx="6" class="c-red"/>
+<text x="100" y="377" class="t t-s" text-anchor="middle">⑤ atrás: gradientes</text>
+<rect x="195" y="356" width="140" height="34" rx="6" class="c-red"/>
+<text x="265" y="377" class="t t-s" text-anchor="middle">⑤ atrás: gradientes</text>
+<rect x="360" y="356" width="140" height="34" rx="6" class="c-red"/>
+<text x="430" y="377" class="t t-s" text-anchor="middle">⑤ atrás: gradientes</text>
+<rect x="525" y="356" width="140" height="34" rx="6" class="c-red"/>
+<text x="595" y="377" class="t t-s" text-anchor="middle">⑤ atrás: gradientes</text>
+<rect x="30" y="404" width="640" height="60" rx="8" class="c-fis"/>
+<text x="350" y="426" class="t t-b" text-anchor="middle">⑥ reduce-scatter de los gradientes</text>
+<text x="350" y="446" class="t t-s" text-anchor="middle">cada GPU conserva la suma de su cuarto y suelta los ajenos</text>
+<rect x="30" y="482" width="140" height="34" rx="6" class="c-enl"/>
+<text x="100" y="503" class="t t-s" text-anchor="middle">⑦ Adam sobre su cuarto</text>
+<rect x="195" y="482" width="140" height="34" rx="6" class="c-enl"/>
+<text x="265" y="503" class="t t-s" text-anchor="middle">⑦ Adam sobre su cuarto</text>
+<rect x="360" y="482" width="140" height="34" rx="6" class="c-enl"/>
+<text x="430" y="503" class="t t-s" text-anchor="middle">⑦ Adam sobre su cuarto</text>
+<rect x="525" y="482" width="140" height="34" rx="6" class="c-enl"/>
+<text x="595" y="503" class="t t-s" text-anchor="middle">⑦ Adam sobre su cuarto</text>
+<text x="690" y="112" class="t t-s t-b" text-anchor="start">Cada GPU envía su cuarto</text>
+<text x="690" y="128" class="t t-s" text-anchor="start">a las otras tres. Volumen:</text>
+<text x="690" y="144" class="t t-s" text-anchor="start">Ψ por paso, sumando capas.</text>
+<text x="690" y="192" class="t t-s" text-anchor="start">Cada GPU usa su lote;</text>
+<text x="690" y="208" class="t t-s" text-anchor="start">la capa no se guarda.</text>
+<text x="690" y="298" class="t t-s t-b" text-anchor="start">Segundo all-gather:</text>
+<text x="690" y="314" class="t t-s" text-anchor="start">otro Ψ por paso.</text>
+<text x="690" y="426" class="t t-s t-b" text-anchor="start">Tercer volumen: Ψ.</text>
+<text x="690" y="442" class="t t-s" text-anchor="start">Allreduce = reduce-scatter</text>
+<text x="690" y="458" class="t t-s" text-anchor="start">+ all-gather.</text>
+<text x="690" y="500" class="t t-s t-b" text-anchor="start">Total: 3Ψ, 1,5 veces 2Ψ.</text>
+<text x="20" y="546" class="t t-s t-m" text-anchor="start">Se repite capa por capa; se pide la capa siguiente mientras se calcula la actual para esconder la comunicación.</text>
+</svg></div><figcaption><b>Qué hace ZeRO-3 con una capa.</b> Cuatro GPU, cada una con un cuarto de los pesos. ① Un <i>all-gather</i> de los pesos de la capa: cada GPU aporta su cuarto y todas quedan con la capa completa. ② Cada GPU hace el paso adelante de la capa con su parte del lote. ③ Suelta los tres cuartos ajenos, que ya no necesita. ④ En el paso atrás, otro <i>all-gather</i> de la misma capa. ⑤ Cada GPU calcula los gradientes de la capa. ⑥ Un <i>reduce-scatter</i>: cada GPU se queda con la suma de su cuarto de gradientes y suelta el resto. ⑦ Cada GPU aplica Adam a su cuarto. A la derecha, el volumen: un Ψ por cada <i>all-gather</i> y otro por el <i>reduce-scatter</i>, 3Ψ en total.</figcaption></figure><div class="prose"><p>Las cifras del artículo para Ψ = 7,5 mil millones y 64 GPU son 120 GB sin repartir, 31,4 GB con ZeRO-1, 16,6 GB con ZeRO-2 y 1,88 GB con ZeRO-3. En general, la memoria por GPU es 2Ψ + 2Ψ + 12Ψ/N con ZeRO-1, 2Ψ + 14Ψ/N con ZeRO-2 y 16Ψ/N con ZeRO-3: con ZeRO-3 baja <b>linealmente</b> con el número de GPU. Con la cuenta del curso, 7.000 millones de parámetros en 8 GPU son 112/8 = <b>14 GB por GPU</b>, y 70.000 millones en 64 GPU, 17,5 GB.</p><p>Nada es gratis. Las etapas 1 y 2 mueven el mismo volumen que el paralelismo de datos (2Ψ por paso, porque el allreduce es, justamente, un <i>reduce-scatter</i> más un <i>all-gather</i>). La etapa 3 agrega el <i>all-gather</i> de los pesos antes de cada capa en el paso adelante y otra vez en el atrás: 3Ψ en total, <b>1,5 veces</b> más. A cambio de una comunicación mayor, la memoria cae casi N veces. Por eso ZeRO-3 pide una red buena y buena superposición: si se piden los pesos de la capa siguiente mientras se calcula la actual, el costo se esconde.</p><p>La implementación nativa de PyTorch se llama <b>FSDP</b> (<i>Fully Sharded Data Parallel</i>, paralelismo de datos totalmente repartido; Zhao y otros, 2023) y es, en esencia, ZeRO-3; DeepSpeed es la biblioteca de Microsoft donde nació ZeRO. El laboratorio calcula la memoria de cada estrategia.</p></div><div class="lab" id="12-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Calculadora de memoria: elige el tamaño del modelo, la precisión y la estrategia, y mira cuántas GPU hacen falta</h3></div><p class="hint">Con 7.000 millones de parámetros, precisión mixta y ZeRO-3 en 8 GPU, cada una guarda 14 GB de estado (112 GB entre 8). Cambia la estrategia a «Datos»: 112 GB por GPU, no cabe en 80. Sube el modelo a 70.000 millones y busca qué combinación cabe: ¿bastan los ZeRO solos, o hay que sumar tensores o pipeline? Marca el recálculo de activaciones y mira cuánto cambia el total.</p><style>
+[id="12-lab-1"] .c12a-barra{position:relative;display:flex;height:40px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:var(--paper)}
+[id="12-lab-1"] .c12a-barra i{display:block;height:100%;min-width:0}
+[id="12-lab-1"] .c12a-cap{position:absolute;top:-4px;bottom:-4px;width:0;border-left:3px dashed var(--warm)}
+[id="12-lab-1"] .c12a-marco{position:relative;padding-top:4px}
+[id="12-lab-1"] .c12a-ley{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:6px 12px;font:500 .84rem var(--f-display)}
+[id="12-lab-1"] .c12a-ley span{display:flex;align-items:center;gap:7px}
+[id="12-lab-1"] .c12a-ley i{width:12px;height:12px;border-radius:3px;flex:none}
+[id="12-lab-1"] .c12a-ley b{margin-left:auto;font:600 .8rem var(--f-mono);white-space:nowrap}
+[id="12-lab-1"] .c12a-tot{font:700 1.5rem var(--f-display)}
+[id="12-lab-1"] .c12a-tot small{font:500 .88rem var(--f-body);color:var(--muted);display:block}
+[id="12-lab-1"] .c12a-tot.mal{color:var(--warm)}
+[id="12-lab-1"] .c12a-tot.bien{color:var(--good)}
+</style>
+<div class="opciones">
+  <label>Modelo (parámetros)
+    <select id="c12a-m"><option value="1.3">1.300 millones</option><option value="7" selected>7.000 millones</option><option value="13">13.000 millones</option><option value="70">70.000 millones</option><option value="175">175.000 millones</option></select>
+  </label>
+  <label>Precisión y optimizador
+    <select id="c12a-pr"><option value="mixta" selected>Mixta (FP16 o BF16) con Adam</option><option value="fp32">Todo en FP32 con Adam</option><option value="b16">Todo en 16 bits con Adam, sin copia maestra</option></select>
+  </label>
+  <label>Estrategia de datos
+    <select id="c12a-es"><option value="0">Datos: todo replicado</option><option value="1">ZeRO-1: reparte el optimizador</option><option value="2">ZeRO-2: + los gradientes</option><option value="3" selected>ZeRO-3 / FSDP: + los pesos</option></select>
+  </label>
+  <label>GPU
+    <select id="c12a-gpu"><option value="80" selected>NVIDIA A100 de 80 GB</option><option value="40">NVIDIA A100 de 40 GB</option><option value="16">NVIDIA T4 de 16 GB</option></select>
+  </label>
+</div>
+<div class="ctls">
+  <div class="ctl"><label for="c12a-n">GPU de paralelismo de datos (N)</label><output id="c12a-n-o"></output><input type="range" id="c12a-n" min="0" max="9" step="1" value="3"></div>
+  <div class="ctl"><label for="c12a-t">Paralelismo de tensores (t)</label><output id="c12a-t-o"></output><input type="range" id="c12a-t" min="0" max="3" step="1" value="0"></div>
+  <div class="ctl"><label for="c12a-pp">Etapas de pipeline (p)</label><output id="c12a-pp-o"></output><input type="range" id="c12a-pp" min="0" max="4" step="1" value="0"></div>
+  <div class="ctl"><label for="c12a-act">Activaciones por GPU (GB)</label><output id="c12a-act-o"></output><input type="range" id="c12a-act" min="0" max="60" step="1" value="10"></div>
+</div>
+<div class="opciones"><label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-weight:600"><input type="checkbox" id="c12a-rc"> Recalcular activaciones (guarda solo la cuarta parte; supuesto del laboratorio)</label></div>
+<div class="c12a-tot" id="c12a-tot"></div>
+<div class="c12a-marco"><div class="c12a-barra" id="c12a-barra" aria-hidden="true"></div></div>
+<div class="c12a-ley" id="c12a-ley" aria-hidden="true"></div>
+<div class="readout texto" id="c12a-out" aria-live="polite"></div>
+<p class="hint">Bytes por parámetro: mixta 2 (pesos) + 2 (gradientes) + 12 (copia maestra FP32, momento y varianza); FP32 4 + 4 + 8; todo en 16 bits 2 + 2 + 4. Con tensores y pipeline cada GPU guarda 1/(t·p) del modelo, y ZeRO reparte lo que queda entre las N GPU de datos. 1 GB = 10⁹ B. Las activaciones las pones tú: dependen del lote, de la longitud de la secuencia y de la arquitectura.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Calcula la memoria de entrenamiento de un modelo y comprueba los 16 bytes por parámetro</h3></div><p>Vas a guardar un script de Python que crea con NumPy un modelo pequeño (un perceptrón de dos capas) con su estado de Adam y mide cuántos bytes ocupa cada parte, y que después calcula con la regla de ZeRO lo que pediría uno de miles de millones de parámetros, sin crearlo. No descarga nada ni toca la red. Guárdalo como <code>memoria.py</code> (el original está en <code>herramientas/programas/12-memoria.py</code>).</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import sys</span>
+<span class="ln">import numpy as np</span>
+<span class="ln"></span>
+<span class="ln"># Parte 1: medir un modelo pequeño</span>
+<span class="ln">entrada, oculta, salida = 1024, 4096, 1024</span>
+<span class="ln">pesos16 = [np.zeros((entrada, oculta), np.float16), np.zeros((oculta, salida), np.float16)]</span>
+<span class="ln">grads16 = [np.zeros_like(w) for w in pesos16]</span>
+<span class="ln">maestra = [w.astype(np.float32) for w in pesos16]</span>
+<span class="ln">momento = [np.zeros_like(m) for m in maestra]</span>
+<span class="ln">varianza = [np.zeros_like(m) for m in maestra]</span>
+<span class="ln">n_params = sum(w.size for w in pesos16)</span>
+<span class="ln">total = 0</span>
+<span class="ln">print(f"modelo pequeño: {n_params:,} parámetros")</span>
+<span class="ln">for nombre, lista in {"pesos FP16": pesos16, "gradientes FP16": grads16, "copia maestra FP32": maestra,</span>
+<span class="ln">                      "momento de Adam FP32": momento, "varianza de Adam FP32": varianza}.items():</span>
+<span class="ln">    b = sum(a.nbytes for a in lista)</span>
+<span class="ln">    total += b</span>
+<span class="ln">    print(f"  {nombre:&lt;24} {b / 1e6:8.2f} MB  ({b / n_params:.0f} B por parámetro)")</span>
+<span class="ln">print(f"  {'total':&lt;24} {total / 1e6:8.2f} MB  ({total / n_params:.0f} B por parámetro)")</span>
+<span class="ln"></span>
+<span class="ln"># Parte 2: calcular uno grande</span>
+<span class="ln">mil_millones = float(sys.argv[1]) if len(sys.argv) &gt; 1 else 7.0</span>
+<span class="ln">gpus = int(sys.argv[2]) if len(sys.argv) &gt; 2 else 8</span>
+<span class="ln">psi, A100 = mil_millones * 1e9, 80e9</span>
+<span class="ln">print(f"\n{mil_millones:g} mil millones de parámetros en {gpus} GPU (sin activaciones):")</span>
+<span class="ln">for nombre, b in {"datos (todo replicado)": 16 * psi,</span>
+<span class="ln">                  "ZeRO-1": 4 * psi + 12 * psi / gpus,</span>
+<span class="ln">                  "ZeRO-2": 2 * psi + 14 * psi / gpus,</span>
+<span class="ln">                  "ZeRO-3 / FSDP": 16 * psi / gpus}.items():</span>
+<span class="ln">    print(f"  {nombre:&lt;24} {b / 1e9:8.2f} GB por GPU   {'cabe' if b &lt;= A100 else 'NO cabe'} en 80 GB")</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 30 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python -m venv venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>venv\Scripts\Activate.ps1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python memoria.py 7 8</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python memoria.py 70 64</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 -m venv venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>source venv/bin/activate</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 memoria.py 7 8</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 memoria.py 70 64</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Si ya tienes PyTorch (capítulo 10 de Aprendizaje profundo), el mismo conteo de parámetros de cualquier modelo es <code>sum(p.numel() for p in modelo.parameters())</code>.</p><p><b>Qué observar:</b> que cada parte mide exactamente los bytes por parámetro del capítulo (2, 2, 4, 4 y 4: 16 en total), y que con 7 mil millones en 8 GPU la estrategia de datos pide 112 GB por GPU y no cabe, mientras ZeRO-3 pide 14 GB. Con 70 mil millones en 64 GPU solo ZeRO-3 cabe en 80 GB (17,5 GB): ZeRO-1 y ZeRO-2 todavía piden cientos de gigabytes porque los pesos siguen replicados. El script no cuenta activaciones, así que lo que dice «cabe» es una condición necesaria, no suficiente.</p></div></section>
+<section><h2>Precisión mixta, recálculo de activaciones y <i>FlashAttention</i></h2><div class="prose"><p>Hasta aquí repartimos el estado. Quedan tres técnicas que lo reducen o lo aceleran sin repartirlo.</p><p><b>Precisión mixta</b> (<i>mixed precision</i>; Micikevicius y otros, 2018). Los números de 16 bits ocupan la mitad y las GPU los multiplican mucho más rápido: la A100 da 312 TFLOP/s en FP16 con núcleos tensoriales frente a 19,5 TFLOP/s en FP32, <b>16 veces más</b>. Pero con 16 bits la actualización de los pesos pierde precisión: un cambio pequeño en un peso grande se redondea a cero. La receta es conservar una <b>copia maestra en 32 bits</b> de los pesos, actualizar esa copia con Adam y redondearla a 16 bits para el siguiente paso adelante. Además, el formato FP16 tiene poco rango: gradientes muy pequeños se vuelven cero (<i>underflow</i>), y se evita multiplicando la pérdida por un factor grande antes del paso atrás (<b>escalado de la pérdida</b>, <i>loss scaling</i>) y dividiendo los gradientes después. El formato <b>BF16</b> (<i>brain floating point</i>, de 16 bits) conserva los 8 bits de exponente del FP32, con menos mantisa: tiene el mismo rango y casi nunca necesita escalado, y las A100 le dan el mismo pico de 312 TFLOP/s que a FP16. Importante: la precisión mixta <b>no reduce los 16 bytes por parámetro</b> (la copia maestra los mantiene); reduce las activaciones, el ancho de banda y el tiempo.</p><p><b>Recálculo de activaciones</b> (<i>activation recomputation</i> o <i>checkpointing</i>; Chen y otros, 2016). En lugar de guardar todas las activaciones del paso adelante, se guardan solo las de la entrada de algunas capas y el resto se <b>recalcula</b> durante el paso atrás. Chen y otros muestran que con O(√n) memoria se entrena una red de n capas con el costo de un paso adelante extra por lote: alrededor de un tercio más de cálculo (el adelante repetido es 1 de las 3 unidades de un adelante más un atrás) a cambio de borrar casi todo el bloque de activaciones. En el ejemplo de la sección 1, guardar solo la entrada de cada capa ocupa 2·s·b·h = 16,8 MB por capa, <b>0,54 GB</b> en las 32 capas, en lugar de 30,6 GB.</p></div><div class="ml"><b>En la práctica</b><p><b>FlashAttention: la atención sin la matriz de s × s.</b> La atención calcula, para cada par de tokens, una puntuación: una matriz de s × s por cabeza. Con la implementación directa se escribe y se vuelve a leer de la memoria de la GPU, que es lenta, varias veces: el cuello de botella no son las cuentas sino los accesos a memoria, el mismo problema del <i>roofline</i> del <a href="03-memoria-y-localidad.html">capítulo 3</a>. <i>FlashAttention</i> (Dao y otros, 2022) calcula la atención <b>exacta</b> por bloques (<i>tiling</i>, el mismo del <a href="10-multiplicacion-de-matrices.html">capítulo 10</a>) que caben en la memoria compartida de cada multiprocesador (SRAM, <i>Static Random-Access Memory</i>, memoria estática de acceso aleatorio; 19 TB/s en la A100 frente a 1,5 TB/s de la HBM, según el artículo), sin escribir nunca la matriz completa. Con eso la memoria de la atención pasa de crecer con s² a crecer linealmente con s, y el artículo reporta una atención de GPT-2 (<i>Generative Pre-trained Transformer 2</i>, un modelo de lenguaje de OpenAI) hasta 7,6 veces más rápida y un entrenamiento de GPT-2 con secuencias de 1.000 tokens 3 veces más rápido. En el ejemplo de la sección 1 quita el término 5·a·s/h: las activaciones bajan de 30,6 a unos 9,1 GB. No cambia el resultado y es hoy la forma estándar de calcular atención.</p></div><div class="prose"><p>Las tres técnicas se combinan casi siempre: precisión mixta por velocidad, FlashAttention porque es gratis y el recálculo cuando las activaciones todavía no caben.</p></div></section>
+<section><h2>La red entre GPU: NVLink, InfiniBand y NCCL</h2><div class="prose"><p>Todo el capítulo depende de cuán rápido hablan las GPU, y una A100 en un clúster tiene al menos tres canales distintos:</p><ul><li><b>NVLink y NVSwitch</b>: la red dentro del nodo. Según la hoja de datos, una A100 SXM tiene <b>600 GB/s</b> de NVLink (NVIDIA suma los dos sentidos: son 300 por sentido), y el NVSwitch deja que todas las GPU de un nodo de 8 hablen entre sí a esa velocidad.</li><li><b>PCIe</b> (<i>PCI Express</i>): el bus que une la GPU con el procesador y con las tarjetas de red. PCIe Gen4 da 64 GB/s según la misma hoja (también sumando los dos sentidos), casi 10 veces menos que NVLink.</li><li><b>InfiniBand</b>: la red entre nodos. En el clúster Selene de NVIDIA, que describe el artículo de Megatron-LM, cada nodo de 8 GPU A100 tiene ocho tarjetas InfiniBand HDR (<i>High Data Rate</i>) de 200 Gb/s, es decir 25 GB/s cada una, y los nodos se unen con una red de conmutadores en tres niveles.</li></ul><p>Esa diferencia, de <b>un orden de magnitud</b>, decide el diseño. Con el modelo α-β del <a href="11-mpi.html">capítulo 11</a>: el allreduce de gradientes de 14 GB (7.000 millones de parámetros en 16 bits) en un nodo cuesta, como cota, 82 ms; si tuviera que pasar por enlaces de 25 GB/s serían 0,98 s. Los patrones de comunicación se colocan donde la red los aguanta: el paralelismo de tensores, que hace un allreduce por capa, dentro del nodo; el <i>pipeline</i>, que manda activaciones una vez por etapa, y los datos, con un allreduce por paso, entre nodos.</p><p>Quien ejecuta las colectivas entre GPU es <b>NCCL</b> (<i>NVIDIA Collective Communications Library</i>, que se pronuncia «nickel»). Ofrece <i>AllReduce</i>, <i>Broadcast</i>, <i>Reduce</i>, <i>AllGather</i>, <i>ReduceScatter</i> y envíos punto a punto sobre PCIe, NVLink, InfiniBand y conexiones IP (<i>Internet Protocol</i>, protocolo de internet), entre GPU del mismo nodo o de varios. Detecta la topología, arma anillos y árboles que la aprovechan y elige el algoritmo según el tamaño del mensaje: la variable <code>NCCL_ALGO</code> permite forzar <i>Ring</i> o <i>Tree</i>, y por omisión NCCL decide con la topología. Es el mismo problema de elegir entre anillo y árbol del capítulo 11, resuelto en una biblioteca. Cada colectiva se ejecuta como un solo <i>kernel</i> de la GPU que hace a la vez la comunicación y la suma, y los <i>frameworks</i> (PyTorch y JAX, la biblioteca de Google para cálculo numérico) la llaman por debajo de <code>DistributedDataParallel</code> o FSDP.</p></div></section>
+<section><h2>Paralelismo 3D: cómo se combinan en un clúster real</h2><div class="prose"><p>Los modelos más grandes usan las tres formas a la vez: <b>paralelismo 3D</b>. Las tres dimensiones multiplican el número de GPU: t (tensores) × p (etapas de <i>pipeline</i>) × d (réplicas de datos). La receta, de Narayanan y otros (2021), sigue la jerarquía de la red:</p><ol class="steps"><li><span><b>t</b> igual al número de GPU de un nodo (8): los allreduce por capa viajan por NVLink.</span></li><li><span><b>p</b> lo bastante grande para que cada etapa quepa en memoria: las activaciones entre etapas cruzan InfiniBand, que las tolera.</span></li><li><span><b>d</b> con todo el resto de las GPU, para multiplicar el tamaño del lote: un allreduce por paso, que se puede esconder detrás del paso atrás. A esta dimensión se le puede sumar ZeRO.</span></li></ol></div><figure class="fig fig-esquema" id="12-diagrama-7"><div class="lienzo"><svg viewBox="0 0 860 450" style="min-width:780px" role="img" aria-label="Paralelismo 3D de un modelo de 70.000 millones de parámetros en 64 GPU: 8 GPU en paralelismo de tensores dentro de cada nodo, 4 etapas de pipeline y 2 réplicas de datos. Hay 8 nodos en una cuadrícula de 2 filas, las réplicas, por 4 columnas, las etapas. Las activaciones pasan de una etapa a la siguiente por InfiniBand; los gradientes se promedian entre las dos réplicas de cada etapa. Cada GPU guarda 35 GB de estado de entrenamiento." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="p12d7-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="p12d7-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="p12d7-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="p12d7-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="p12d7-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="p12d7-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker><marker id="p12d7-warm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-warm"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">PARALELISMO 3D: 8 (TENSORES) × 4 (PIPELINE) × 2 (DATOS) = 64 GPU</text>
+<text x="135" y="62" class="t t-s t-b" text-anchor="middle">etapa 1 de 4</text>
+<text x="325" y="62" class="t t-s t-b" text-anchor="middle">etapa 2 de 4</text>
+<text x="515" y="62" class="t t-s t-b" text-anchor="middle">etapa 3 de 4</text>
+<text x="705" y="62" class="t t-s t-b" text-anchor="middle">etapa 4 de 4</text>
+<text x="14" y="118" class="t t-s t-b" text-anchor="start">réplica</text>
+<text x="14" y="134" class="t t-s t-b" text-anchor="start">0</text>
+<rect x="80" y="84" width="140" height="80" rx="6" class="c-red"/>
+<text x="150.0" y="113.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="150.0" y="128.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="150.0" y="143.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="220" y1="124" x2="265" y2="124" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="265" y="84" width="140" height="80" rx="6" class="c-red"/>
+<text x="335.0" y="113.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="335.0" y="128.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="335.0" y="143.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="405" y1="124" x2="450" y2="124" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="450" y="84" width="140" height="80" rx="6" class="c-red"/>
+<text x="520.0" y="113.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="520.0" y="128.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="520.0" y="143.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="590" y1="124" x2="635" y2="124" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="635" y="84" width="140" height="80" rx="6" class="c-red"/>
+<text x="705.0" y="113.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="705.0" y="128.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="705.0" y="143.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<text x="14" y="248" class="t t-s t-b" text-anchor="start">réplica</text>
+<text x="14" y="264" class="t t-s t-b" text-anchor="start">1</text>
+<rect x="80" y="214" width="140" height="80" rx="6" class="c-red"/>
+<text x="150.0" y="243.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="150.0" y="258.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="150.0" y="273.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="220" y1="254" x2="265" y2="254" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="265" y="214" width="140" height="80" rx="6" class="c-red"/>
+<text x="335.0" y="243.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="335.0" y="258.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="335.0" y="273.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="405" y1="254" x2="450" y2="254" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="450" y="214" width="140" height="80" rx="6" class="c-red"/>
+<text x="520.0" y="243.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="520.0" y="258.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="520.0" y="273.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="590" y1="254" x2="635" y2="254" class="ln s-tra" style="stroke-width:2" marker-end="url(#p12d7-tra)"/>
+<rect x="635" y="214" width="140" height="80" rx="6" class="c-red"/>
+<text x="705.0" y="243.0" class="t t-s t-b" text-anchor="middle">nodo de 8 GPU</text>
+<text x="705.0" y="258.0" class="t t-s" text-anchor="middle">tensores × 8</text>
+<text x="705.0" y="273.0" class="t t-xs t-m" text-anchor="middle">(NVLink)</text>
+<line x1="150" y1="164" x2="150" y2="214" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="170" y1="214" x2="170" y2="164" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="335" y1="164" x2="335" y2="214" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="355" y1="214" x2="355" y2="164" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="520" y1="164" x2="520" y2="214" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="540" y1="214" x2="540" y2="164" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="705" y1="164" x2="705" y2="214" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<line x1="725" y1="214" x2="725" y2="164" class="ln ln-d s-fis" style="stroke-width:2" marker-end="url(#p12d7-fis)"/>
+<text x="20" y="322" class="t t-s t-m" text-anchor="start">Moradas: activaciones entre etapas (InfiniBand). Naranjas punteadas: allreduce de gradientes entre réplicas.</text>
+<rect x="20" y="334" width="820" height="98" rx="8" class="caja"/>
+<text x="34" y="356" class="t t-s t-b" text-anchor="start">La cuenta del modelo de 70.000 millones de parámetros</text>
+<text x="34" y="376" class="t t-s" text-anchor="start">Estado de entrenamiento: 70.000 M × 16 B = 1.120 GB.</text>
+<text x="34" y="394" class="t t-s" text-anchor="start">Se reparte entre los 8 × 4 = 32 GPU de una réplica: 1.120 / 32 = 35 GB por GPU, antes de las activaciones.</text>
+<text x="34" y="412" class="t t-s t-m" text-anchor="start">Los tres ejes usan la red que mejor les queda: tensores por NVLink, pipeline y datos por InfiniBand.</text>
+</svg></div><figcaption><b>Paralelismo 3D de un modelo de 70.000 millones de parámetros en 64 GPU.</b> Ocho nodos de 8 GPU en una cuadrícula de 2 filas por 4 columnas. Cada nodo es un grupo de paralelismo de tensores de 8 (por NVLink). Las 4 columnas son las etapas del <i>pipeline</i>; las flechas moradas llevan las activaciones de una etapa a la siguiente. Las 2 filas son las réplicas de datos; las flechas naranjas punteadas son el allreduce de gradientes entre las dos réplicas de cada etapa. Abajo, la cuenta: 70.000 M × 16 B = 1.120 GB, repartidos entre los 32 GPU de una réplica, son 35 GB por GPU.</figcaption></figure><div class="prose"><p>Un ejemplo con números del curso: un modelo de 70.000 millones de parámetros en 64 GPU, con t = 8, p = 4 y d = 2 (8 × 4 × 2 = 64). Los 1.120 GB del estado se reparten entre las 32 GPU de una réplica: <b>35 GB por GPU</b>, antes de las activaciones. Cabe holgadamente en 80 GB. Los 8 nodos usan NVLink dentro de cada nodo y InfiniBand entre ellos. Si además se usa ZeRO-1 en la dimensión de datos, ese estado se parte otra vez entre las 2 réplicas.</p><p>El caso más grande que publicaron Narayanan y otros es un modelo de <b>un billón de parámetros</b> (1.008 mil millones, según su tabla) entrenado en <b>3.072 GPU A100</b> con t = 8 y p = 64, es decir d = 3.072 / (8 × 64) = 6. Cada GPU sostuvo 163 TFLOP/s, el 52 % de su pico teórico de 312, y todo el sistema 502 PFLOP/s (miles de billones de FLOP por segundo, *peta*FLOP/s). El modelo de 76.000 millones de la misma tabla, en 1.024 GPU, sostuvo el 45 %: la eficiencia sube porque hay más cálculo por byte comunicado cuanto más grande es el modelo, el mismo argumento de perímetro y área del filtro del <a href="11-mpi.html">capítulo 11</a>. El resto se va en la burbuja, la comunicación, el recálculo y las operaciones que no son multiplicaciones de matrices. Y con miles de GPU las fallas dejan de ser raras: el entrenamiento guarda puntos de control y se reinicia desde el último, y entra en juego lo que estudia Sistemas distribuidos en su <a href="https://aaramirez.github.io/sistemas-distribuidos/02-modelos-de-sistema-y-fallas.html" target="_blank" rel="noopener">capítulo de modelos de sistema y fallas</a>.</p></div><div class="ml"><b>En la práctica</b><p><b>Con qué se hace hoy.</b> Con PyTorch se usa <code>DistributedDataParallel</code> para datos y FSDP para el reparto tipo ZeRO-3, sobre NCCL. DeepSpeed ofrece ZeRO-1, -2 y -3 y Megatron-LM, el paralelismo de tensores y de <i>pipeline</i> y su combinación; muchos entrenamientos reales usan las dos juntas. Para modelos pequeños, la regla es empezar por el paralelismo de datos y subir de nivel solo cuando el modelo o las activaciones no caben, porque cada nivel agrega comunicación y complejidad.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Entrenar con Adam y precisión mixta pide <b>16 bytes por parámetro</b> (2 de pesos, 2 de gradientes y 12 del optimizador) más las activaciones: 112 GB para 7.000 millones de parámetros, que no caben en una A100 de 80 GB. El <b>paralelismo de datos</b> replica el modelo y promedia los gradientes con un allreduce; resuelve el tiempo, no la memoria. El de <b>tensores</b> parte cada multiplicación de matrices (A por columnas, B por filas) y exige allreduce en cada capa (dos en el paso adelante y dos en el atrás): va dentro del nodo, sobre NVLink. El de <b><i>pipeline</b></i> parte por capas y paga una burbuja de (p − 1)/(m + p − 1): 27,3 % con 4 etapas y 8 microlotes. <b>ZeRO</b> y <b>FSDP</b> reparten el estado: con ZeRO-3, 7.000 millones en 8 GPU son 14 GB por GPU, a cambio de 1,5 veces más comunicación. La precisión mixta, el recálculo y <i>FlashAttention</i> reducen activaciones y tiempo, y el <b>paralelismo 3D</b> combina todo siguiendo la red: NVLink 12 veces más rápido que InfiniBand. Entrenar a escala es repartir pesos, datos y estado del optimizador para que ninguna GPU espere a otra.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Cuántos bytes por parámetro pide entrenar con Adam y precisión mixta, y qué contiene cada parte?</summary><p>16: 2 de pesos FP16, 2 de gradientes FP16 y 12 del optimizador en FP32 (4 de copia maestra de los pesos, 4 del momento y 4 de la varianza), sin contar activaciones.</p></details><details><summary>¿Cuánta memoria de estado piden 7.000 millones de parámetros y por qué no caben en una A100 de 80 GB?</summary><p>7 × 10⁹ × 16 B = 112 GB, más de los 80 GB de la GPU, sin contar las activaciones.</p></details><details><summary>¿Por qué el paralelismo de datos no ahorra memoria? ¿Qué resuelve?</summary><p>Porque cada GPU guarda una copia completa de pesos, gradientes y estado. Resuelve el tiempo: cada GPU procesa una parte del lote y un allreduce promedia los gradientes.</p></details><details><summary>En un <i>pipeline</i> de 4 etapas con 8 microlotes, ¿cuál es la burbuja y cómo baja?</summary><p>(4 − 1)/(8 + 4 − 1) = 3/11 = 27,3 %. Baja con más microlotes: con 32, 3/35 = 8,6 %.</p></details><details><summary>¿Cuánto es la memoria por GPU de 7.000 millones de parámetros con ZeRO-3 en 8 GPU, y qué costo tiene?</summary><p>112 GB / 8 = 14 GB. Costo: 3Ψ de comunicación por paso en lugar de 2Ψ, 1,5 veces más, por el all-gather de los pesos antes de cada capa.</p></details><details><summary>¿Por qué el paralelismo de tensores se usa dentro de un nodo y el de datos entre nodos?</summary><p>El de tensores hace un allreduce por capa en el camino crítico y necesita el enlace más rápido (NVLink, 300 GB/s por sentido). El de datos hace un allreduce por paso, que se esconde detrás del paso atrás y tolera InfiniBand (25 GB/s).</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es el paralelismo de secuencia o de contexto y para qué sirve cuando la secuencia es muy larga?<small>Pista: busca «sequence parallelism Megatron» y «ring attention».</small></li><li>¿Qué es una mezcla de expertos (<i>Mixture of Experts</i>) y qué paralelismo de expertos requiere?<small>Pista: busca «expert parallelism all-to-all».</small></li><li>¿Qué es el tamaño crítico del lote (<i>critical batch size</i>) y por qué pasarse de él desperdicia GPU?<small>Pista: busca «critical batch size gradient noise scale».</small></li><li>¿Qué hace el desplazamiento de estado a la CPU (<i>Central Processing Unit</i>, unidad central de procesamiento) o al disco (ZeRO-Offload y ZeRO-Infinity) y qué ancho de banda lo limita?<small>Pista: busca «ZeRO-Offload ZeRO-Infinity PCIe».</small></li><li>¿Qué es la utilización de FLOP del modelo (MFU, <i>Model FLOPs Utilization</i>) y cómo se calcula?<small>Pista: busca «MFU model flops utilization PaLM».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://arxiv.org/abs/1910.02054" target="_blank" rel="noopener">ZeRO: Memory Optimizations Toward Training Trillion Parameter Models <small>Rajbhandari y otros (2020), con la cuenta de los 16 bytes por parámetro y las tres etapas, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/2104.04473" target="_blank" rel="noopener">Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM <small>Narayanan y otros (2021): el paralelismo 3D y el entrenamiento en 3.072 GPU, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/1811.06965" target="_blank" rel="noopener">GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism <small>Huang y otros (2018), el <i>pipeline</i> con microlotes y recálculo, en inglés</small></a><a class="vid" href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness <small>Dao y otros (2022), en inglés</small></a><a class="vid" href="https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-us-nvidia-1758950-r4-web.pdf" target="_blank" rel="noopener">Hoja de datos de la NVIDIA A100 <small>las cifras de la GPU de referencia del capítulo, en inglés</small></a><a class="vid" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/index.html" target="_blank" rel="noopener">Guía de NCCL <small>las colectivas entre GPU y la variable <code>NCCL_ALGO</code>, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="12-lab-2"]');
+const $=s=>raiz.querySelector(s);
+function f1(x){return x.toFixed(1).replace('.',',');}
+function calendario(p,m,cal){
+  const ops=[];
+  for(let i=0;i<p;i++){
+    const o=[];
+    if(cal==='g'){for(let j=0;j<m;j++)o.push(['F',j]);for(let j=0;j<m;j++)o.push(['B',j]);}
+    else{const w=Math.min(p-1-i,m);for(let j=0;j<w;j++)o.push(['F',j]);for(let k=0;k<m-w;k++){o.push(['F',w+k]);o.push(['B',k]);}for(let j=m-w;j<m;j++)o.push(['B',j]);}
+    ops.push(o);
+  }
+  const fin={},ini=[];for(let i=0;i<p;i++)ini.push([]);
+  const idx=new Array(p).fill(0),libre=new Array(p).fill(0);let hecho=0,tot=2*m*p,guard=0;
+  while(hecho<tot&&guard++<1e6){
+    let prog=false;
+    for(let i=0;i<p;i++){
+      if(idx[i]>=ops[i].length)continue;
+      const [k,j]=ops[i][idx[i]];let dep=0,ok=true;
+      if(k==='F'&&i>0){const d=fin['F'+(i-1)+','+j];if(d===undefined)ok=false;else dep=d;}
+      if(k==='B'){const d1=fin['F'+i+','+j];if(d1===undefined)ok=false;else dep=Math.max(dep,d1);
+        if(i<p-1){const d=fin['B'+(i+1)+','+j];if(d===undefined)ok=false;else dep=Math.max(dep,d);}}
+      if(!ok)continue;
+      const t=Math.max(libre[i],dep);fin[k+i+','+j]=t+1;libre[i]=t+1;ini[i].push([k,j,t]);idx[i]++;hecho++;prog=true;
+    }
+    if(!prog)break;
+  }
+  return {ini,L:Math.max(...libre)};
+}
+function pinta(){
+  const p=+$('#c12b-p').value,m=+$('#c12b-m').value,cal=$('#c12b-cal').value;
+  $('#c12b-p-o').textContent=p;$('#c12b-m-o').textContent=m;
+  const {ini,L}=calendario(p,m,cal);
+  const x0=58,ancho=800-x0-8,cw=ancho/L,ch=Math.min(26,Math.max(10,300/p)),H=p*(ch+3)+22;
+  let h='<text class="e" x="4" y="13">GPU</text>';
+  for(let i=0;i<p;i++){
+    h+='<text class="e" x="4" y="'+(22+i*(ch+3)+ch*0.68).toFixed(1)+'">'+i+'</text>';
+    h+='<rect class="I" x="'+x0+'" y="'+(20+i*(ch+3))+'" width="'+ancho.toFixed(1)+'" height="'+ch+'" rx="2"/>';
+    for(const [k,j,t] of ini[i]){
+      const x=x0+t*cw,y=20+i*(ch+3);
+      h+='<rect class="'+k+'" x="'+x.toFixed(1)+'" y="'+y+'" width="'+(cw-1).toFixed(1)+'" height="'+ch+'" rx="2"/>';
+      if(cw>=15&&ch>=14)h+='<text x="'+(x+(cw-1)/2).toFixed(1)+'" y="'+(y+ch*0.68).toFixed(1)+'">'+(j+1)+'</text>';
+    }
+  }
+  const sv=$('#c12b-svg');sv.setAttribute('viewBox','0 0 800 '+H);sv.innerHTML=h;
+  const bur=(p-1)/(m+p-1),oc=L-2*m;
+  const filas=[1,4,8,32].map(mm=>'<tr'+(mm===m?' class="act"':'')+'><td>'+mm+'</td><td>'+f1((p-1)/(mm+p-1)*100)+' %</td><td>'+f1(mm*p/(mm+p-1))+' de '+p+'</td></tr>').join('');
+  $('#c12b-tab').innerHTML='<tr><th>microlotes m</th><th>burbuja con p = '+p+'</th><th>GPU útiles</th></tr>'+filas;
+  const enVuelo=cal==='g'?m:Math.min(p,m);
+  $('#c12b-out').innerHTML='<span>Con p = '+p+' etapas y m = '+m+' microlotes el paso dura '+L+' casillas y cada GPU trabaja '+(2*m)+' y descansa '+oc+': la burbuja es '+oc+'/'+L+' = '+f1(bur*100)+' %, es decir, equivalen a '+f1(m*p/(m+p-1))+' GPU útiles de '+p+'. '+
+    (cal==='g'?'En GPipe la primera etapa guarda las activaciones de los '+enVuelo+' microlotes a la vez.':'Con 1F1B la primera etapa guarda a lo sumo '+enVuelo+' microlotes (en GPipe serían '+m+').')+(m===1?' Con un solo microlote solo trabaja una GPU a la vez.':'')+'</span>';
+}
+['#c12b-p','#c12b-m','#c12b-cal'].forEach(s=>$(s).addEventListener('input',pinta));
+pinta();
+})();
+</script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="12-lab-1"]');
+const $=s=>raiz.querySelector(s);
+const NS=[1,2,4,8,16,32,64,128,256,512],TS=[1,2,4,8],PS=[1,2,4,8,16];
+const BP={mixta:[2,2,12],fp32:[4,4,8],b16:[2,2,4]};
+const COL=['var(--c-tra)','var(--c-red)','var(--c-fis)','var(--c-apl)'],NOM=['pesos','gradientes','estado de Adam','activaciones'];
+function f1(x){const [i,d]=x.toFixed(1).split('.');return i.replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+d;}
+function nf(x){return String(x).replace(/\B(?=(\d{3})+(?!\d))/g,'.');}
+function reparte(es,b,N){ // bytes por parámetro y por GPU de datos: [pesos, grads, opt]
+  const [w,g,o]=b;
+  if(es===0)return [w,g,o];if(es===1)return [w,g,o/N];if(es===2)return [w,g/N,o/N];return [w/N,g/N,o/N];
+}
+function est(){
+  const psi=+$('#c12a-m').value*1e9,b=BP[$('#c12a-pr').value],es=+$('#c12a-es').value,N=NS[+$('#c12a-n').value],t=TS[+$('#c12a-t').value],p=PS[+$('#c12a-pp').value];
+  let act=+$('#c12a-act').value;if($('#c12a-rc').checked)act/=4;
+  return {psi,b,es,N,t,p,act,cap:+$('#c12a-gpu').value};
+}
+function porGPU(E,N){const q=E.psi/(E.t*E.p),r=reparte(E.es,E.b,N);return r.map(v=>v*q/1e9);}
+function pinta(){
+  const E=est();
+  $('#c12a-n-o').textContent=E.N;$('#c12a-t-o').textContent=E.t;$('#c12a-pp-o').textContent=E.p;$('#c12a-act-o').textContent=$('#c12a-act').value+' GB';
+  const st=porGPU(E,E.N),sumSt=st[0]+st[1]+st[2],total=sumSt+E.act,sinRep=E.psi*(E.b[0]+E.b[1]+E.b[2])/1e9;
+  const GPUs=E.N*E.t*E.p;
+  const seg=[st[0],st[1],st[2],E.act],mx=Math.max(total,E.cap)*1.08;
+  $('#c12a-barra').innerHTML=seg.map((v,k)=>'<i style="width:'+(v/mx*100).toFixed(2)+'%;background:'+COL[k]+'"></i>').join('')+'<span class="c12a-cap" style="left:'+(E.cap/mx*100).toFixed(2)+'%"></span>';
+  $('#c12a-ley').innerHTML=seg.map((v,k)=>'<span><i style="background:'+COL[k]+'"></i>'+NOM[k]+'<b>'+f1(v)+' GB</b></span>').join('')+'<span><i style="background:transparent;border:2px dashed var(--warm)"></i>memoria de la GPU<b>'+E.cap+' GB</b></span>';
+  const cabe=total<=E.cap;
+  $('#c12a-tot').className='c12a-tot '+(cabe?'bien':'mal');
+  $('#c12a-tot').innerHTML=f1(total)+' GB por GPU<small>'+(cabe?'cabe':'NO cabe')+' en '+E.cap+' GB · '+nf(GPUs)+' GPU en total</small>';
+  // mínimo de GPU de datos
+  let minN=null;for(let n=1;n<=65536;n++){const s=porGPU(E,n);if(s[0]+s[1]+s[2]+E.act<=E.cap){minN=n;break;}}
+  const nom=['datos con todo replicado','ZeRO-1','ZeRO-2','ZeRO-3 / FSDP'][E.es];
+  let m='Un modelo de '+(E.psi/1e9)+' mil millones de parámetros pide '+(E.b[0]+E.b[1]+E.b[2])+' B por parámetro: '+f1(sinRep)+' GB de estado sin repartir. ';
+  m+='Con '+nom+', N = '+E.N+', t = '+E.t+' y p = '+E.p+', cada GPU guarda '+f1(sumSt)+' GB de estado y '+f1(E.act)+' GB de activaciones: '+f1(total)+' GB, '+(cabe?'cabe':'no cabe')+' en '+E.cap+' GB. ';
+  if(minN===null)m+='Con esta estrategia, t y p, ninguna cantidad de GPU de datos basta: sube t o p, o pasa a un ZeRO más alto.';
+  else m+='Con esta estrategia, t y p, bastan N = '+nf(minN)+' GPU de datos ('+nf(minN*E.t*E.p)+' en total).';
+  $('#c12a-out').innerHTML='<span>'+m+'</span>';
+}
+['#c12a-m','#c12a-pr','#c12a-es','#c12a-gpu','#c12a-n','#c12a-t','#c12a-pp','#c12a-act','#c12a-rc'].forEach(s=>$(s).addEventListener('input',pinta));
+pinta();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,761 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Coherencia y consistencia · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="coherencia-y-consistencia">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 04 DE 12</span><h1>Coherencia de cachés y modelos de memoria</h1><p class="lede">Dos hilos, dos variables, y un programa que no puede terminar con las dos lecturas en cero... y termina así unas siete veces de cada millón. Cuando varios núcleos comparten memoria, cada uno tiene copias en su caché y escribe en un búfer antes de llegar a la memoria. Este capítulo cuenta cómo el hardware mantiene las copias de acuerdo (la coherencia, con el protocolo MESI), qué orden ven los núcleos en las escrituras de los demás (la consistencia, con los modelos de x86 y de ARM), qué piden los lenguajes (atómicos y barreras) y el error de rendimiento más sutil de la programación paralela: la falsa compartición.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Varias cachés y un mismo dato: el problema de la coherencia</h2><div class="prose"><p>El capítulo anterior trabajó con una caché y un hilo. Con varios núcleos, cada uno tiene su L1 y su L2 propias, y el mismo dato puede estar copiado en varias a la vez. Mientras todos solo lean, no pasa nada: las copias son iguales. El problema aparece al escribir.</p></div><div class="analogia"><b>Imagínalo así</b><p>Cuatro personas preparan un presupuesto y cada una tiene su fotocopia del mismo documento. Una corrige una cifra en su copia. Las otras tres siguen leyendo la cifra vieja, sin saberlo, y toman decisiones con ella. Para que funcione hay que fijar una regla: antes de corregir una cifra, quien corrige avisa a los demás de que tiren su copia. Así, quien quiera leer la cifra tendrá que pedir la nueva.</p></div><div class="prose"><p>En una computadora la fotocopia es una <b>línea de caché</b> (<i>cache line</i>, 64 bytes) y la regla es el <b>protocolo de coherencia</b> (<i>cache coherence protocol</i>). Sin él, un núcleo puede escribir <code>x = 1</code> en su caché mientras otro, con <code>x = 0</code> en la suya, sigue usando el valor viejo, y ninguno ve un error.</p></div><figure class="fig fig-esquema" id="04-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 400" style="min-width:760px" role="img" aria-label="El problema de la coherencia con dos núcleos y una variable x. Cada núcleo tiene su caché. 1, el núcleo 0 lee x y guarda x igual a 0 en su caché. 2, el núcleo 1 lee x y también guarda 0. 3, el núcleo 0 escribe x igual a 1, solo en su caché. 4, el núcleo 1 vuelve a leer x y encuentra 0 en su caché: un valor viejo. La memoria también sigue con 0. A la derecha, la solución: antes de escribir, el núcleo 0 invalida la copia del núcleo 1, y la lectura posterior del núcleo 1 falla y trae x igual a 1." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s041-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s041-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s041-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s041-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s041-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s041-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">DOS CACHÉS, UN DATO: SIN COHERENCIA, CADA NÚCLEO VE SU PROPIO MUNDO</text>
+<text x="30" y="56" class="t t-b" text-anchor="start">Sin coherencia</text>
+<rect x="30" y="74" width="160" height="44" rx="6" class="c-enl"/>
+<text x="110" y="93" class="t t-s t-b" text-anchor="middle">Núcleo 0</text>
+<text x="110" y="108" class="t t-xs t-m" text-anchor="middle">escribe x = 1</text>
+<rect x="230" y="74" width="160" height="44" rx="6" class="c-enl"/>
+<text x="310" y="93" class="t t-s t-b" text-anchor="middle">Núcleo 1</text>
+<text x="310" y="108" class="t t-xs t-m" text-anchor="middle">lee x</text>
+<rect x="30" y="140" width="160" height="40" rx="6" class="c-apl"/>
+<text x="110" y="165" class="t t-s t-b t-mono" text-anchor="middle">caché 0: x = 1</text>
+<rect x="230" y="140" width="160" height="40" rx="6" class="c-fis"/>
+<text x="310" y="165" class="t t-s t-b t-mono" text-anchor="middle">caché 1: x = 0</text>
+<line x1="110" y1="118" x2="110" y2="140" class="ln"/>
+<line x1="310" y1="118" x2="310" y2="140" class="ln"/>
+<rect x="70" y="226" width="280" height="40" rx="6" class="c-fis"/>
+<text x="210" y="251" class="t t-s t-b t-mono" text-anchor="middle">memoria: x = 0</text>
+<line x1="110" y1="180" x2="170" y2="226" class="ln ln-d"/>
+<line x1="310" y1="180" x2="250" y2="226" class="ln ln-d"/>
+<text x="450" y="56" class="t t-b" text-anchor="start">Con coherencia (invalidar al escribir)</text>
+<rect x="450" y="74" width="160" height="44" rx="6" class="c-enl"/>
+<text x="530" y="93" class="t t-s t-b" text-anchor="middle">Núcleo 0</text>
+<text x="530" y="108" class="t t-xs t-m" text-anchor="middle">escribe x = 1</text>
+<rect x="650" y="74" width="160" height="44" rx="6" class="c-enl"/>
+<text x="730" y="93" class="t t-s t-b" text-anchor="middle">Núcleo 1</text>
+<text x="730" y="108" class="t t-xs t-m" text-anchor="middle">lee x</text>
+<rect x="450" y="140" width="160" height="40" rx="6" class="c-apl"/>
+<text x="530" y="165" class="t t-s t-b t-mono" text-anchor="middle">caché 0: x = 1</text>
+<rect x="650" y="140" width="160" height="40" rx="6" class="caja"/>
+<text x="730" y="165" class="t t-s t-b t-mono" text-anchor="middle">caché 1: inválida</text>
+<line x1="530" y1="118" x2="530" y2="140" class="ln"/>
+<line x1="730" y1="118" x2="730" y2="140" class="ln"/>
+<rect x="490" y="226" width="280" height="40" rx="6" class="c-fis"/>
+<text x="630" y="251" class="t t-s t-b t-mono" text-anchor="middle">memoria: x = 0</text>
+<line x1="530" y1="180" x2="590" y2="226" class="ln ln-d"/>
+<line x1="730" y1="180" x2="670" y2="226" class="ln ln-d"/>
+<text x="30" y="296" class="t t-s" text-anchor="start">① N0 lee x (0)   ② N1 lee x (0)   ③ N0 escribe x = 1 en su caché   ④ N1 lee x: obtiene 0</text>
+<rect x="30" y="306" width="340" height="40" rx="6" class="c-apl"/>
+<text x="200" y="331" class="t t-s t-b" text-anchor="middle">N1 usa un valor viejo y no hay error visible</text>
+<text x="450" y="296" class="t t-s" text-anchor="start">③ antes de escribir, N0 avisa por el bus: «invalida x»   ④ N1 falla, pide x y recibe 1</text>
+<rect x="450" y="306" width="360" height="40" rx="6" class="c-enl"/>
+<text x="630" y="331" class="t t-s t-b" text-anchor="middle">N1 lee x = 1: todos ven la misma historia de x</text>
+<text x="30" y="380" class="t t-s t-m" text-anchor="start">Coherencia: para cada dirección, todos los núcleos ven las escrituras en el mismo orden. Una línea tiene muchos lectores o un solo escritor.</text>
+</svg></div><figcaption><b>Dos cachés, un dato.</b> A la izquierda, sin coherencia: el núcleo 0 escribe <code>x = 1</code> en su caché y el núcleo 1 lee <code>x</code> y sigue viendo 0. A la derecha, con coherencia: antes de escribir, el núcleo 0 avisa por el bus que invalida la copia de los demás, y el núcleo 1, al leer, falla y recibe el valor nuevo.</figcaption></figure><div class="prose"><p>La <b>coherencia</b> (<i>coherence</i>) exige, para <b>cada dirección de memoria</b> por separado, dos cosas: una escritura acaba siendo vista por todos, y todos ven las escrituras a esa dirección <b>en el mismo orden</b>. Se resuelve manteniendo un invariante simple: en cada momento, una línea tiene <b>muchos lectores o un solo escritor</b> (<i>single-writer, multiple-readers</i>). Hay dos maneras de aplicarlo:</p><ul><li><b>Espionaje</b> (<i>snooping</i>): todas las cachés escuchan un medio compartido (el bus, o el anillo del chip) y reaccionan a lo que piden las otras. Es simple y rápido, pero cada pedido llega a todos, y no escala a muchos núcleos.</li><li><b>Directorio</b> (<i>directory</i>): una tabla lleva, para cada línea, qué cachés la tienen, y los mensajes van solo a esas. Es lo que usan los chips de decenas de núcleos y los servidores de varios sockets.</li></ul><p>Y hay dos políticas para dejar a los demás al día al escribir. <b>Invalidar</b> (<i>write-invalidate</i>) tira las copias de los demás; <b>actualizar</b> (<i>write-update</i>) les manda el valor nuevo. Casi todos los procesadores invalidan: una escritura repetida del mismo núcleo no cuesta nada tras la primera.</p><p>Conviene fijar desde ahora la diferencia con la que sigue el capítulo. La coherencia habla de <b>una</b> dirección: todos están de acuerdo en la historia de <code>x</code>. No dice nada del orden entre escrituras a <b>direcciones distintas</b>: si un núcleo escribe <code>dato</code> y luego <code>listo</code>, ¿en qué orden los ve otro? Eso es la <b>consistencia</b> (<i>consistency</i>), y es lo que hace difícil la programación con memoria compartida.</p></div></section>
+<section><h2>El protocolo MESI y el tráfico entre núcleos</h2><div class="prose"><p>El protocolo más conocido es <b>MESI</b>, propuesto por Papamarcos y Patel en 1984. Cada línea, en cada caché, está en uno de cuatro estados:</p><div class="tbl"><table><thead><tr><th>Estado</th><th>Nombre</th><th>Qué significa</th></tr></thead><tbody><tr><td><b>M</b></td><td>Modificada (<i>Modified</i>)</td><td>Solo esta caché tiene la línea y es distinta de la memoria: es la única copia buena.</td></tr><tr><td><b>E</b></td><td>Exclusiva (<i>Exclusive</i>)</td><td>Solo esta caché la tiene y es igual a la memoria.</td></tr><tr><td><b>S</b></td><td>Compartida (<i>Shared</i>)</td><td>Puede estar en varias cachés, todas iguales a la memoria.</td></tr><tr><td><b>I</b></td><td>Inválida (<i>Invalid</i>)</td><td>Esta caché no tiene una copia útil.</td></tr></tbody></table></div><p>Los mensajes del bus son pocos: <b><code>BusRd</code></b> (pido la línea para leer), <b><code>BusRdX</code></b> (la pido para escribir, y que todos invaliden la suya), <b><code>BusUpgr</code></b> (ya la tengo en S: solo quiero que los demás invaliden) y el <b>volcado</b> (<i>flush</i>) con el que el dueño de una línea modificada la entrega y la escribe en la memoria. Seguir una línea por cuatro núcleos (N0 a N3) muestra el protocolo entero:</p></div><figure class="fig fig-flujo" id="04-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:780px" role="img" aria-label="El protocolo MESI paso a paso con cuatro núcleos N0 a N3 y una línea de 64 bytes con la variable x. Inicio: nadie la tiene. 1, N0 lee: BusRd, la memoria responde y N0 queda en E con x igual a 0. 2, N0 escribe x igual a 1: pasa de E a M sin mensaje. 3, N1 lee: BusRd, N0 vuelca el dato a la memoria y los dos quedan en S. 4, N2 lee y queda en S. 5, N1 escribe x igual a 2: BusUpgr, N0 y N2 pasan a I y N1 queda en M. 6, N3 escribe x igual a 3: BusRdX, N1 vuelca y pasa a I, N3 queda en M. 7, N0 lee: BusRd, N3 vuelca el dato y los dos quedan en S. En total, seis transacciones en el bus y tres volcados a memoria." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s042-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s042-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s042-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s042-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s042-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s042-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">MESI CON CUATRO NÚCLEOS: LECTURAS, ESCRITURAS Y MENSAJES SOBRE UNA LÍNEA</text>
+<text x="20" y="52" class="t t-xs t-m" text-anchor="start">evento</text>
+<text x="250" y="52" class="t t-xs t-m" text-anchor="start">mensaje en el bus</text>
+<text x="550" y="52" class="t t-xs t-b t-m" text-anchor="middle">N0</text>
+<text x="620" y="52" class="t t-xs t-b t-m" text-anchor="middle">N1</text>
+<text x="690" y="52" class="t t-xs t-b t-m" text-anchor="middle">N2</text>
+<text x="760" y="52" class="t t-xs t-b t-m" text-anchor="middle">N3</text>
+<text x="820" y="52" class="t t-xs t-m" text-anchor="middle">memoria</text>
+<rect x="12" y="64" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="90" class="t t-s t-b" text-anchor="start">Inicio: nadie tiene la línea</text>
+<text x="250" y="90" class="t t-s" text-anchor="start">—</text>
+<rect x="520" y="70" width="60" height="32" rx="5" class="caja"/>
+<text x="550" y="91" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="590" y="70" width="60" height="32" rx="5" class="caja"/>
+<text x="620" y="91" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="660" y="70" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="91" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="70" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="91" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="91" class="t t-s t-mono" text-anchor="middle">x = 0</text>
+<rect x="12" y="114" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="140" class="t t-s t-b" text-anchor="start">① N0 lee x</text>
+<text x="250" y="140" class="t t-s" text-anchor="start">BusRd; responde la memoria</text>
+<rect x="520" y="120" width="60" height="32" rx="5" class="c-enl"/>
+<text x="550" y="141" class="t t-s t-b t-mono" text-anchor="middle">E · 0</text>
+<rect x="590" y="120" width="60" height="32" rx="5" class="caja"/>
+<text x="620" y="141" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="660" y="120" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="141" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="120" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="141" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="141" class="t t-s t-mono" text-anchor="middle">x = 0</text>
+<rect x="12" y="164" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="190" class="t t-s t-b" text-anchor="start">② N0 escribe x = 1</text>
+<text x="250" y="190" class="t t-s" text-anchor="start">ninguno (E pasa a M en silencio)</text>
+<rect x="520" y="170" width="60" height="32" rx="5" class="c-apl"/>
+<text x="550" y="191" class="t t-s t-b t-mono" text-anchor="middle">M · 1</text>
+<rect x="590" y="170" width="60" height="32" rx="5" class="caja"/>
+<text x="620" y="191" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="660" y="170" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="191" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="170" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="191" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="191" class="t t-s t-mono" text-anchor="middle">x = 0</text>
+<rect x="12" y="214" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="240" class="t t-s t-b" text-anchor="start">③ N1 lee x</text>
+<text x="250" y="240" class="t t-s" text-anchor="start">BusRd; N0 vuelca el dato a la memoria</text>
+<rect x="520" y="220" width="60" height="32" rx="5" class="c-red"/>
+<text x="550" y="241" class="t t-s t-b t-mono" text-anchor="middle">S · 1</text>
+<rect x="590" y="220" width="60" height="32" rx="5" class="c-red"/>
+<text x="620" y="241" class="t t-s t-b t-mono" text-anchor="middle">S · 1</text>
+<rect x="660" y="220" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="241" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="220" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="241" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="241" class="t t-s t-mono" text-anchor="middle">x = 1</text>
+<rect x="12" y="264" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="290" class="t t-s t-b" text-anchor="start">④ N2 lee x</text>
+<text x="250" y="290" class="t t-s" text-anchor="start">BusRd; responde una caché</text>
+<rect x="520" y="270" width="60" height="32" rx="5" class="c-red"/>
+<text x="550" y="291" class="t t-s t-b t-mono" text-anchor="middle">S · 1</text>
+<rect x="590" y="270" width="60" height="32" rx="5" class="c-red"/>
+<text x="620" y="291" class="t t-s t-b t-mono" text-anchor="middle">S · 1</text>
+<rect x="660" y="270" width="60" height="32" rx="5" class="c-red"/>
+<text x="690" y="291" class="t t-s t-b t-mono" text-anchor="middle">S · 1</text>
+<rect x="730" y="270" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="291" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="291" class="t t-s t-mono" text-anchor="middle">x = 1</text>
+<rect x="12" y="314" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="340" class="t t-s t-b" text-anchor="start">⑤ N1 escribe x = 2</text>
+<text x="250" y="340" class="t t-s" text-anchor="start">BusUpgr; N0 y N2 invalidan</text>
+<rect x="520" y="320" width="60" height="32" rx="5" class="caja"/>
+<text x="550" y="341" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="590" y="320" width="60" height="32" rx="5" class="c-apl"/>
+<text x="620" y="341" class="t t-s t-b t-mono" text-anchor="middle">M · 2</text>
+<rect x="660" y="320" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="341" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="320" width="60" height="32" rx="5" class="caja"/>
+<text x="760" y="341" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<text x="820" y="341" class="t t-s t-mono" text-anchor="middle">x = 1</text>
+<rect x="12" y="364" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="390" class="t t-s t-b" text-anchor="start">⑥ N3 escribe x = 3</text>
+<text x="250" y="390" class="t t-s" text-anchor="start">BusRdX; N1 vuelca y se invalida</text>
+<rect x="520" y="370" width="60" height="32" rx="5" class="caja"/>
+<text x="550" y="391" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="590" y="370" width="60" height="32" rx="5" class="caja"/>
+<text x="620" y="391" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="660" y="370" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="391" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="370" width="60" height="32" rx="5" class="c-apl"/>
+<text x="760" y="391" class="t t-s t-b t-mono" text-anchor="middle">M · 3</text>
+<text x="820" y="391" class="t t-s t-mono" text-anchor="middle">x = 2</text>
+<rect x="12" y="414" width="836" height="44" rx="6" class="caja"/>
+<text x="24" y="440" class="t t-s t-b" text-anchor="start">⑦ N0 lee x</text>
+<text x="250" y="440" class="t t-s" text-anchor="start">BusRd; N3 vuelca el dato</text>
+<rect x="520" y="420" width="60" height="32" rx="5" class="c-red"/>
+<text x="550" y="441" class="t t-s t-b t-mono" text-anchor="middle">S · 3</text>
+<rect x="590" y="420" width="60" height="32" rx="5" class="caja"/>
+<text x="620" y="441" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="660" y="420" width="60" height="32" rx="5" class="caja"/>
+<text x="690" y="441" class="t t-s t-b t-mono" text-anchor="middle">I</text>
+<rect x="730" y="420" width="60" height="32" rx="5" class="c-red"/>
+<text x="760" y="441" class="t t-s t-b t-mono" text-anchor="middle">S · 3</text>
+<text x="820" y="441" class="t t-s t-mono" text-anchor="middle">x = 3</text>
+<text x="20" y="476" class="t t-s t-m" text-anchor="start">Seis transacciones en el bus (BusRd, BusRd, BusRd, BusUpgr, BusRdX, BusRd) y tres volcados a memoria. El paso ② no cuesta nada: la línea era exclusiva.</text>
+<text x="20" y="494" class="t t-s t-m" text-anchor="start">M = modificada (única copia, distinta de la memoria) · E = exclusiva (única, igual a la memoria) · S = compartida · I = inválida</text>
+</svg></div><figcaption><b>MESI paso a paso.</b> Siete filas, una por evento, con el mensaje que viaja por el bus y el estado de la línea en cada núcleo y el valor de <code>x</code> en la memoria. ① N0 lee: BusRd, la memoria responde y queda en E. ② N0 escribe: pasa de E a M sin mensaje. ③ N1 lee: N0 vuelca el dato y los dos quedan en S. ④ N2 lee y queda en S. ⑤ N1 escribe: BusUpgr; N0 y N2 pasan a I y N1 a M. ⑥ N3 escribe: BusRdX; N1 vuelca y pasa a I. ⑦ N0 lee: N3 vuelca y los dos quedan en S.</figcaption></figure><div class="prose"><p>Lo que importa de ese recorrido es <b>qué cuesta cada paso</b>. El paso ② es gratis: la línea era exclusiva y nadie tiene que enterarse. Los pasos ⑤ y ⑥ no: cada escritura de un núcleo distinto manda un mensaje por el bus y mueve la línea de una caché a otra, y esa transferencia entre cachés cuesta del orden de decenas de nanosegundos, mucho más que un acierto en la L1. Una línea que dos núcleos escriben por turnos hace «ping-pong» entre ellos. Esa misma lógica, ordenada, es una tabla de transiciones. Un evento «remoto» es un mensaje que otro núcleo puso en el bus y que esta caché escucha (espionaje, <i>snooping</i>). Se lee por fila: desde S, escribir cuesta un <code>BusUpgr</code>; desde E, nada.</p><div class="tbl"><table><thead><tr><th>Estado</th><th>Lectura local</th><th>Escritura local</th><th>Lectura remota</th><th>Escritura remota</th></tr></thead><tbody><tr><td><b>M</b></td><td>acierta, sigue en M</td><td>acierta, sigue en M</td><td>pasa a S y vuelca el dato</td><td>pasa a I y vuelca el dato</td></tr><tr><td><b>E</b></td><td>acierta, sigue en E</td><td>pasa a M, sin mensaje</td><td>pasa a S</td><td>pasa a I</td></tr><tr><td><b>S</b></td><td>acierta, sigue en S</td><td>pasa a M con <code>BusUpgr</code></td><td>sigue en S</td><td>pasa a I</td></tr><tr><td><b>I</b></td><td>falla: <code>BusRd</code>, pasa a E (a S si otro la tiene)</td><td>falla: <code>BusRdX</code>, pasa a M</td><td>nada</td><td>nada</td></tr></tbody></table></div></div><div class="lab" id="04-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>MESI paso a paso: cuatro núcleos leen y escriben una línea y mira cambiar los estados y los mensajes</h3></div><p class="hint">Pulsa «Siguiente paso del capítulo» siete veces y compara con la figura. Después reinicia y prueba: N0 escribe tres veces seguidas (solo la primera genera un mensaje); N0 y N1 escriben por turnos diez veces (cada escritura invalida la copia del otro); los cuatro leen y uno escribe (mira cuántas invalidaciones).</p><style>
+[id="04-lab-1"] .m4a-nu{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px}
+[id="04-lab-1"] .m4a-n{border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card);min-width:0;text-align:center}
+[id="04-lab-1"] .m4a-n h4{margin:0 0 6px;font:700 .78rem var(--f-display);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+[id="04-lab-1"] .m4a-e{font:700 1.5rem var(--f-mono);border-radius:8px;padding:4px 0;margin-bottom:4px;border:2px solid var(--line)}
+[id="04-lab-1"] .m4a-e small{display:block;font:500 .72rem var(--f-display);color:var(--muted)}
+[id="04-lab-1"] .m4a-M{background:var(--c-apl-s);border-color:var(--c-apl);color:var(--c-apl)}
+[id="04-lab-1"] .m4a-E{background:var(--c-enl-s);border-color:var(--c-enl);color:var(--c-enl)}
+[id="04-lab-1"] .m4a-S{background:var(--c-red-s);border-color:var(--c-red);color:var(--c-red)}
+[id="04-lab-1"] .m4a-I{background:var(--paper);color:var(--muted)}
+[id="04-lab-1"] .m4a-b{display:flex;gap:6px;justify-content:center}
+[id="04-lab-1"] .m4a-b button{padding:4px 10px;font-size:.85rem}
+[id="04-lab-1"] .m4a-mem{border:1.5px solid var(--c-fis);border-radius:10px;padding:6px 10px;background:var(--c-fis-s);text-align:center;font:600 .85rem var(--f-display);margin-top:10px}
+[id="04-lab-1"] .m4a-mem b{font:700 1.1rem var(--f-mono)}
+[id="04-lab-1"] .m4a-reg{font:500 .8rem var(--f-mono);background:var(--paper);border-radius:8px;padding:6px 8px;max-height:150px;overflow:auto;margin-top:8px}
+[id="04-lab-1"] .m4a-reg div{padding:1px 0}
+[id="04-lab-1"] .m4a-kv{display:flex;flex-wrap:wrap;gap:6px 18px;font:500 .85rem var(--f-mono);margin-top:8px}
+[id="04-lab-1"] .m4a-kv b{font-weight:700}
+</style>
+<div class="btns" role="group" aria-label="Escenario">
+  <button type="button" class="primary" id="m4a-esc">Siguiente paso del capítulo</button>
+  <button type="button" id="m4a-rs">Reiniciar</button>
+</div>
+<div class="m4a-nu" id="m4a-nu"></div>
+<div class="m4a-mem">Memoria principal: <span id="m4a-mem" style="font:700 1.1rem var(--f-mono)">x = 0</span> <span id="m4a-memn"></span></div>
+<div class="m4a-kv" aria-hidden="true">
+  <span>transacciones en el bus: <b id="m4a-bus">0</b></span>
+  <span>invalidaciones: <b id="m4a-inv">0</b></span>
+  <span>volcados a memoria: <b id="m4a-vol">0</b></span>
+  <span>aciertos sin mensaje: <b id="m4a-hit">0</b></span>
+</div>
+<div class="m4a-reg" id="m4a-reg" aria-hidden="true"></div>
+<div class="readout texto" id="m4a-out" aria-live="polite"></div>
+<p class="hint">Una sola línea de 64 bytes con la variable <code>x</code>. Cada núcleo tiene su copia en un estado MESI: M (modificada), E (exclusiva), S (compartida) o I (inválida). «Lee» y «Escribe» generan los mensajes del bus que el capítulo describe: <code>BusRd</code> (pedir para leer), <code>BusRdX</code> (pedir para escribir) y <code>BusUpgr</code> (invalidar las otras copias teniendo la línea en S). El botón del escenario repite, un paso a la vez, el ejemplo de la figura del capítulo.</p></div><div class="prose"><p>Hay variantes. <b>MESIF</b> (Intel) agrega un estado F (<i>Forward</i>, reenviar) para que una sola de las cachés con la línea compartida responda a los pedidos; <b>MOESI</b> (AMD) agrega O (<i>Owned</i>), que permite a una caché con la línea modificada compartirla con otras sin escribirla antes en la memoria. En lugar de un bus, los procesadores de muchos núcleos usan un anillo o una malla, y para no mandar cada pedido a todos, filtros de espionaje o directorios; pero el contrato visible al programa es el de MESI. El tráfico que produce aparece, en la clasificación de fallos de <a href="https://aaramirez.github.io/arquitectura-del-computador/12-la-cache.html" target="_blank" rel="noopener">La caché por dentro</a>, como el <b>fallo de coherencia</b>: la línea estaba, había lugar, y otro núcleo la invalidó. Ninguna caché mayor lo evita; solo compartir menos.</p></div></section>
+<section><h2>Consistencia secuencial (Lamport, 1979) y por qué el hardware no la da</h2><div class="prose"><p>La coherencia deja abierta la pregunta de los órdenes entre direcciones distintas. En 1979, Leslie Lamport formuló la respuesta más natural, la <b>consistencia secuencial</b> (<i>sequential consistency</i>, SC): un multiprocesador es secuencialmente consistente si el resultado de cualquier ejecución es el mismo que si las operaciones de todos los procesadores se hubieran ejecutado en <b>algún orden secuencial</b>, y las operaciones de cada procesador aparecen en ese orden en el orden de su programa.</p></div><div class="analogia"><b>Imagínalo así</b><p>Cada jugador tiene su mazo de cartas ya ordenado. Se barajan los mazos de modo que las cartas de un mismo jugador no cambien de orden entre sí, pero se intercalan como sea con las de los demás. Cada intercalación posible es una ejecución posible. Lo que SC prohíbe es que un jugador vea las cartas de otro en un orden distinto del que ese jugador las puso.</p></div><div class="prose"><p>Con el ejemplo del <i>store buffering</i> (SB: <code>x = y = 0</code>; hilo 1: <code>x = 1; r1 = y</code>; hilo 2: <code>y = 1; r2 = x</code>) hay cuatro operaciones y seis intercalaciones que respetan el orden de cada hilo:</p><div class="tbl"><table><thead><tr><th>Orden de ejecución</th><th><code>r1</code></th><th><code>r2</code></th></tr></thead><tbody><tr><td><code>x=1</code>, <code>r1=y</code>, <code>y=1</code>, <code>r2=x</code></td><td>0</td><td>1</td></tr><tr><td><code>x=1</code>, <code>y=1</code>, <code>r1=y</code>, <code>r2=x</code></td><td>1</td><td>1</td></tr><tr><td><code>x=1</code>, <code>y=1</code>, <code>r2=x</code>, <code>r1=y</code></td><td>1</td><td>1</td></tr><tr><td><code>y=1</code>, <code>x=1</code>, <code>r1=y</code>, <code>r2=x</code></td><td>1</td><td>1</td></tr><tr><td><code>y=1</code>, <code>x=1</code>, <code>r2=x</code>, <code>r1=y</code></td><td>1</td><td>1</td></tr><tr><td><code>y=1</code>, <code>r2=x</code>, <code>x=1</code>, <code>r1=y</code></td><td>1</td><td>0</td></tr></tbody></table></div><p>Con SC los resultados posibles son <b>(0, 1), (1, 0) y (1, 1)</b>, y (0, 0) es imposible: para que <code>r1</code> sea 0, la lectura de <code>y</code> debe ir antes que la escritura <code>y = 1</code>, y como <code>y = 1</code> va antes de la lectura de <code>x</code>, esta también va después de <code>x = 1</code>, así que <code>r2</code> sale 1. Contar los resultados de un programa es lo que hace el laboratorio de este capítulo.</p><p>SC es el modelo que usa, sin saberlo, quien razona sobre un programa concurrente pensando «primero ejecuta esto, luego aquello». El <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">capítulo de Sistemas operativos sobre cerrojos</a> la supuso al presentar el algoritmo de Peterson, y también explicó por qué falla en un procesador real. La razón es que <b>el hardware no la da</b>, por rendimiento:</p><ul><li>Un <b>búfer de escritura</b> (<i>store buffer</i>) guarda las escrituras del núcleo en una cola privada y las manda a la caché cuando puede. Mientras tanto, el núcleo sigue con las instrucciones siguientes, incluidas lecturas. Sin el búfer, cada escritura pararía el núcleo hasta tener la línea en exclusiva, que son decenas o cientos de ciclos.</li><li>La <b>ejecución fuera de orden</b> (<i>out-of-order execution</i>, vista en <a href="https://aaramirez.github.io/arquitectura-del-computador/10-paralelismo-de-instrucciones.html" target="_blank" rel="noopener">Paralelismo de instrucciones</a>) adelanta lecturas que no dependen de las anteriores.</li><li>Las cachés y el interconector entregan los mensajes en tiempos distintos.</li><li>Los <b>compiladores</b> reordenan, eliminan y fusionan accesos a memoria cuando creen que nadie los ve. Para un solo hilo, tienen razón.</li></ul><p>Esto se llama <b>modelo de memoria</b> (<i>memory model</i>): el contrato que dice qué órdenes de lecturas y escrituras pueden observar los hilos. Cada arquitectura tiene el suyo, y se puede describir por cuáles de los cuatro pares (lectura → lectura, lectura → escritura, escritura → escritura, escritura → lectura) permite reordenar.</p></div></section>
+<section><h2>TSO en x86, el modelo relajado de ARM y los ejemplos clásicos (<i>store buffering</i>, <i>message passing</i>)</h2><div class="prose"><p>Los procesadores x86 de Intel y AMD implementan <b>TSO</b> (<i>Total Store Order</i>, orden total de escrituras), formalizado por Sewell y otros en 2010. Es casi SC, con una excepción: <b>una lectura puede adelantarse a una escritura anterior a otra dirección</b>, que es lo que permite el búfer de escritura. Todo lo demás se mantiene: las lecturas no se reordenan entre sí, las escrituras tampoco, y todos los núcleos ven las escrituras de un núcleo en el orden en que las hizo.</p><p>El resultado es que el <i>store buffering</i> sí puede dar (0, 0) en x86. La figura muestra cómo:</p></div><figure class="fig fig-flujo" id="04-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:780px" role="img" aria-label="Diagrama de secuencia del ejemplo store buffering en un procesador con búfer de escritura. Participantes: el hilo 1 con su búfer, la memoria compartida con x e y iguales a 0 y el hilo 2 con su búfer. 1, el hilo 1 ejecuta x igual a 1 y la escritura se queda en su búfer; el hilo 2 ejecuta y igual a 1 y la suya se queda en su búfer. 2, el hilo 1 lee y de la memoria y obtiene 0; el hilo 2 lee x y obtiene 0. 3, los búferes se vacían y x e y pasan a valer 1 en la memoria, pero las lecturas ya ocurrieron. Resultado: r1 igual a 0 y r2 igual a 0, imposible con consistencia secuencial." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s044-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s044-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s044-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s044-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s044-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s044-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">STORE BUFFERING: CADA ESCRITURA ESPERA EN UN BÚFER Y LAS LECTURAS SE ADELANTAN</text>
+<rect x="40" y="40" width="140" height="46" rx="6" class="c-enl"/>
+<text x="110" y="60" class="t t-s t-b" text-anchor="middle">Hilo 1</text>
+<text x="110" y="76" class="t t-xs t-m" text-anchor="middle">búfer 1: vacío</text>
+<line x1="110" y1="86" x2="110" y2="440" class="vida"/>
+<rect x="360" y="40" width="140" height="46" rx="6" class="c-fis"/>
+<text x="430" y="60" class="t t-s t-b" text-anchor="middle">Memoria</text>
+<text x="430" y="76" class="t t-xs t-m" text-anchor="middle">x = 0, y = 0</text>
+<line x1="430" y1="86" x2="430" y2="440" class="vida"/>
+<rect x="680" y="40" width="140" height="46" rx="6" class="c-apl"/>
+<text x="750" y="60" class="t t-s t-b" text-anchor="middle">Hilo 2</text>
+<text x="750" y="76" class="t t-xs t-m" text-anchor="middle">búfer 2: vacío</text>
+<line x1="750" y1="86" x2="750" y2="440" class="vida"/>
+<text x="110" y="128" class="t t-s t-b k-enl" text-anchor="middle">① x = 1</text>
+<rect x="50" y="138" width="120" height="26" rx="6" class="caja"/>
+<text x="110" y="155" class="t t-s t-mono" text-anchor="middle">búfer 1: x = 1</text>
+<text x="750" y="128" class="t t-s t-b k-apl" text-anchor="middle">① y = 1</text>
+<rect x="690" y="138" width="120" height="26" rx="6" class="caja"/>
+<text x="750" y="155" class="t t-s t-mono" text-anchor="middle">búfer 2: y = 1</text>
+<text x="430" y="150" class="t t-s t-m" text-anchor="middle">(la memoria aún no lo ve)</text>
+<line x1="114" y1="215" x2="426" y2="215" class="ln s-enl" marker-end="url(#s044-enl)" style="stroke-width:1.8"/>
+<text x="270" y="207" class="t t-s t-b k-enl" text-anchor="middle">② r1 = y</text>
+<line x1="426" y1="235" x2="114" y2="235" class="ln s-fis" marker-end="url(#s044-fis)"/>
+<text x="270" y="252" class="t t-s t-mono" text-anchor="middle">y vale 0 → r1 = 0</text>
+<line x1="746" y1="215" x2="434" y2="215" class="ln s-apl" marker-end="url(#s044-apl)" style="stroke-width:1.8"/>
+<text x="590" y="207" class="t t-s t-b k-apl" text-anchor="middle">② r2 = x</text>
+<line x1="434" y1="235" x2="746" y2="235" class="ln s-fis" marker-end="url(#s044-fis)"/>
+<text x="590" y="252" class="t t-s t-mono" text-anchor="middle">x vale 0 → r2 = 0</text>
+<line x1="114" y1="320" x2="426" y2="320" class="ln s-enl" marker-end="url(#s044-enl)" style="stroke-width:1.8"/>
+<text x="270" y="312" class="t t-s t-b k-enl" text-anchor="middle">③ el búfer se vacía: x = 1</text>
+<line x1="746" y1="345" x2="434" y2="345" class="ln s-apl" marker-end="url(#s044-apl)" style="stroke-width:1.8"/>
+<text x="590" y="337" class="t t-s t-b k-apl" text-anchor="middle">③ el búfer se vacía: y = 1</text>
+<text x="430" y="370" class="t t-s t-mono" text-anchor="middle">x = 1, y = 1 (tarde)</text>
+<rect x="250" y="392" width="360" height="44" rx="8" class="caja"/>
+<text x="430" y="411" class="t t-b k-apl" text-anchor="middle">Resultado: r1 = 0 y r2 = 0</text>
+<text x="430" y="428" class="t t-s t-m" text-anchor="middle">imposible en consistencia secuencial; ocurre en x86</text>
+</svg></div><figcaption><b>Store buffering paso a paso.</b> Tres participantes: hilo 1 con su búfer, la memoria y el hilo 2 con el suyo. ① Cada hilo ejecuta su escritura (<code>x = 1</code>, <code>y = 1</code>) y esta se queda en su búfer. ② Cada hilo lee la variable del otro desde la memoria, donde todavía vale 0: <code>r1 = 0</code> y <code>r2 = 0</code>. ③ Los búferes se vacían, tarde: x e y pasan a 1. El resultado (0, 0) no corresponde a ninguna intercalación secuencial.</figcaption></figure><div class="prose"><p>No es solo teoría. El programa <code>04-store-buffering.c</code> del curso corre dos hilos que repiten el experimento 2.000.000 de veces, sincronizados con una barrera entre rondas. En el equipo de referencia (un x86 con TSO) salió, en una corrida:</p><div class="tbl"><table><thead><tr><th>Variante</th><th>(0, 0)</th><th>(0, 1)</th><th>(1, 0)</th><th>(1, 1)</th></tr></thead><tbody><tr><td>Sin barrera</td><td><b>13</b></td><td>1.003.828</td><td>995.458</td><td>701</td></tr><tr><td>Con <code>mfence</code> entre la escritura y la lectura</td><td><b>0</b></td><td>1.002.601</td><td>996.710</td><td>689</td></tr></tbody></table></div><p>Trece de dos millones es poco (la ventana es de unos pocos ciclos), pero basta para romper Peterson, para que un cerrojo hecho a mano falle un martes de producción, y para demostrar que el reordenamiento existe. La instrucción <code>mfence</code> (barrera completa) vacía el búfer de escritura antes de seguir, y con ella (0, 0) desaparece.</p><p><b>ARM</b> (<i>Advanced RISC Machines</i>) y <b>RISC-V</b> (<i>reduced instruction set computer, versión 5</i>, un conjunto de instrucciones abierto) tienen modelos <b>relajados</b> (<i>weak</i> o <i>relaxed</i>): permiten reordenar los cuatro pares, mientras no haya dependencias de datos entre las instrucciones ni barreras. El segundo ejemplo clásico, <i>message passing</i> (MP), muestra la diferencia. Un hilo publica un dato y levanta una bandera; el otro espera la bandera y lee el dato:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* productor */                    /* consumidor */</span>
+<span class="ln">dato = 42;                         while (listo == 0) ;</span>
+<span class="ln">listo = 1;                         usar(dato);          /* ¿garantiza dato == 42? */</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>En TSO sí: las escrituras salen en orden, y las lecturas se hacen en orden, así que ver <code>listo = 1</code> implica ver <code>dato = 42</code>. En ARM, sin barreras, <b>no</b>: las dos escrituras pueden hacerse visibles al revés, o el consumidor puede adelantar la lectura de <code>dato</code> a la de <code>listo</code>, y ver <code>listo = 1</code> con <code>dato = 0</code>.</p></div><figure class="fig fig-comparacion" id="04-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 400" style="min-width:780px" role="img" aria-label="Comparación de tres modelos de memoria: consistencia secuencial, TSO de x86 y el modelo relajado de ARM y RISC-V. Reordenamientos permitidos entre accesos de un mismo hilo a direcciones distintas: de lectura a lectura, solo en ARM; de lectura a escritura, solo en ARM; de escritura a escritura, solo en ARM; de escritura a lectura, en TSO y en ARM. Resultados: en store buffering, r1 igual a 0 y r2 igual a 0 es imposible en consistencia secuencial y posible en TSO y en ARM. En message passing, ver listo igual a 1 con dato igual a 0 es imposible en consistencia secuencial y en TSO, y posible en ARM sin barreras." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s045-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s045-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s045-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s045-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s045-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s045-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">QUÉ REORDENAMIENTOS PERMITE CADA MODELO Y QUÉ RESULTADOS APARECEN</text>
+<rect x="250" y="40" width="182" height="44" rx="8" class="c-enl"/>
+<text x="341" y="66" class="t t-s t-b" text-anchor="middle">Consistencia secuencial</text>
+<rect x="440" y="40" width="182" height="44" rx="8" class="c-fis"/>
+<text x="531" y="66" class="t t-s t-b" text-anchor="middle">TSO (x86, SPARC)</text>
+<rect x="630" y="40" width="182" height="44" rx="8" class="c-apl"/>
+<text x="721" y="66" class="t t-s t-b" text-anchor="middle">Relajado (ARM, RISC-V, POWER)</text>
+<text x="20" y="122" class="t t-s t-b" text-anchor="start">lectura → lectura</text>
+<rect x="250" y="96" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="119" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="440" y="96" width="182" height="36" rx="6" class="c-enl"/>
+<text x="531" y="119" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="630" y="96" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="119" class="t t-s t-b" text-anchor="middle">sí</text>
+<text x="20" y="166" class="t t-s t-b" text-anchor="start">lectura → escritura</text>
+<rect x="250" y="140" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="163" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="440" y="140" width="182" height="36" rx="6" class="c-enl"/>
+<text x="531" y="163" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="630" y="140" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="163" class="t t-s t-b" text-anchor="middle">sí</text>
+<text x="20" y="210" class="t t-s t-b" text-anchor="start">escritura → escritura</text>
+<rect x="250" y="184" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="207" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="440" y="184" width="182" height="36" rx="6" class="c-enl"/>
+<text x="531" y="207" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="630" y="184" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="207" class="t t-s t-b" text-anchor="middle">sí</text>
+<text x="20" y="254" class="t t-s t-b" text-anchor="start">escritura → lectura</text>
+<rect x="250" y="228" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="251" class="t t-s t-b" text-anchor="middle">no</text>
+<rect x="440" y="228" width="182" height="36" rx="6" class="c-apl"/>
+<text x="531" y="251" class="t t-s t-b" text-anchor="middle">sí</text>
+<rect x="630" y="228" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="251" class="t t-s t-b" text-anchor="middle">sí</text>
+<text x="20" y="312" class="t t-s t-b" text-anchor="start">SB: (r1, r2) = (0, 0)</text>
+<rect x="250" y="286" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="309" class="t t-s t-b" text-anchor="middle">imposible</text>
+<rect x="440" y="286" width="182" height="36" rx="6" class="c-apl"/>
+<text x="531" y="309" class="t t-s t-b" text-anchor="middle">posible</text>
+<rect x="630" y="286" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="309" class="t t-s t-b" text-anchor="middle">posible</text>
+<text x="20" y="356" class="t t-s t-b" text-anchor="start">MP: listo = 1 y dato = 0</text>
+<rect x="250" y="330" width="182" height="36" rx="6" class="c-enl"/>
+<text x="341" y="353" class="t t-s t-b" text-anchor="middle">imposible</text>
+<rect x="440" y="330" width="182" height="36" rx="6" class="c-enl"/>
+<text x="531" y="353" class="t t-s t-b" text-anchor="middle">imposible</text>
+<rect x="630" y="330" width="182" height="36" rx="6" class="c-apl"/>
+<text x="721" y="353" class="t t-s t-b" text-anchor="middle">posible</text>
+<text x="20" y="392" class="t t-s t-m" text-anchor="start">Los reordenamientos se cuentan entre accesos de un mismo hilo a direcciones distintas. SB: store buffering. MP: message passing.</text>
+<text x="20" y="410" class="t t-s t-m" text-anchor="start">Medido en el i7-6700 (x86): 2.000.000 de rondas de SB dieron (0, 0) 13 veces sin barrera y ninguna con mfence.</text>
+</svg></div><figcaption><b>Tres modelos de memoria.</b> Las columnas son la consistencia secuencial, TSO (x86) y el modelo relajado (ARM, RISC-V). Las filas, los cuatro reordenamientos posibles y los resultados de los dos ejemplos clásicos: store buffering (SB) y message passing (MP). En verde, lo que el modelo prohíbe; en rojo, lo que permite. Debajo, la medición en el equipo de referencia.</figcaption></figure><div class="lab" id="04-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Explorador de modelos de memoria: corre el ejemplo de <i>store buffering</i> con consistencia secuencial, TSO y ARM y cuenta los resultados posibles</h3></div><p class="hint">Con SB y consistencia secuencial el explorador cuenta 6 ejecuciones y tres resultados; con TSO, 24 ejecuciones, y aparece (0, 0). Cambia a «SB con barrera»: (0, 0) desaparece en los tres modelos. Pasa a MP: aparece «listo = 1 pero dato = 0» solo con el modelo relajado, y se va con release y acquire.</p><style>
+[id="04-lab-2"] .m4b-prog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+[id="04-lab-2"] .m4b-h{border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card);min-width:0}
+[id="04-lab-2"] .m4b-h h4{margin:0 0 4px;font:700 .78rem var(--f-display);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+[id="04-lab-2"] .m4b-h div{font:500 .85rem var(--f-mono);padding:2px 6px;border-radius:5px;background:var(--paper);margin:2px 0}
+[id="04-lab-2"] .m4b-res{display:grid;gap:6px;margin-top:10px}
+[id="04-lab-2"] .m4b-f{display:grid;grid-template-columns:120px 1fr 140px;gap:10px;align-items:center;font:500 .85rem var(--f-mono)}
+[id="04-lab-2"] .m4b-f .bar{height:20px;background:var(--line);border-radius:5px;overflow:hidden}
+[id="04-lab-2"] .m4b-f .bar i{display:block;height:100%;background:var(--c-enl)}
+[id="04-lab-2"] .m4b-f.raro .bar i{background:var(--c-apl)}
+[id="04-lab-2"] .m4b-f.raro b{color:var(--c-apl)}
+@media (max-width:560px){[id="04-lab-2"] .m4b-f{grid-template-columns:90px 1fr 110px}}
+</style>
+<div class="opciones">
+  <label>Programa
+    <select id="m4b-prog">
+      <option value="sb" selected>Store buffering (SB)</option>
+      <option value="sbf">SB con una barrera completa entre la escritura y la lectura</option>
+      <option value="mp">Message passing (MP)</option>
+      <option value="mpra">MP con store-release y load-acquire</option>
+    </select>
+  </label>
+  <label>Modelo de memoria
+    <select id="m4b-mod">
+      <option value="sc">Consistencia secuencial</option>
+      <option value="tso" selected>TSO (x86)</option>
+      <option value="arm">Relajado (ARM, RISC-V)</option>
+    </select>
+  </label>
+</div>
+<div class="m4b-prog" id="m4b-prog-v" aria-hidden="true"></div>
+<div class="m4b-res" id="m4b-res" aria-hidden="true"></div>
+<div class="readout texto" id="m4b-out" aria-live="polite"></div>
+<p class="hint">El explorador genera <em>todas</em> las ejecuciones posibles: ordenes globales de las instrucciones que respetan, dentro de cada hilo, solo los órdenes que el modelo obliga a mantener. Consistencia secuencial: todos. TSO: todos salvo que una lectura puede adelantarse a una escritura anterior a otra dirección (el búfer de escritura). Relajado: solo se mantienen los órdenes entre accesos a la misma dirección, las barreras, y lo que imponen un <em>acquire</em> (lo posterior no sube) y un <em>release</em> (lo anterior no baja). Cada ejecución cuenta una vez; en un procesador real unas son mucho más raras que otras (en el i7-6700, (0, 0) apareció 13 veces en 2.000.000 de rondas).</p></div><div class="prose"><p>Hay que aclarar un error común: «mi programa corre en x86, así que MP funciona». El <b>compilador</b> también reordena, y lo hace con cualquier procesador de destino. Un <code>listo</code> sin marcar puede quedar en un registro y el bucle de espera nunca ver el cambio. Los modelos de memoria son contratos entre el programador, el compilador y el hardware, y los lenguajes tienen que decir cuál ofrecen.</p></div></section>
+<section><h2>Barreras de memoria y el modelo de memoria de C++ y de Java: <i>acquire</i>, <i>release</i> y <i>seq_cst</i></h2><div class="prose"><p>Una <b>barrera de memoria</b> (<i>memory fence</i>, <i>barrier</i>) es una instrucción que prohíbe reordenar los accesos de un lado con los del otro. La más fuerte, la barrera completa, es <code>mfence</code> en x86, <code>dmb ish</code> en ARM y <code>fence rw,rw</code> en RISC-V. Son caras (decenas de ciclos: hay que vaciar el búfer de escritura) y no se ponen a mano en casi ningún programa: se piden con los <b>atómicos</b> del lenguaje, y el compilador elige la instrucción correcta para cada procesador.</p><p>C11 y C++11 (y Rust, con las mismas ideas) definen un <b>modelo de memoria</b> para eso, y lo hicieron a partir del trabajo de Boehm y Adve (2008). Cada operación atómica lleva un <b>orden de memoria</b> (<i>memory order</i>):</p><ul><li><b><code>relaxed</code></b>: la operación es atómica y nada más. No ordena nada respecto de las otras. Para un contador de estadísticas.</li><li><b><code>release</code></b> (en una escritura): todo lo que este hilo hizo <b>antes</b> se hace visible antes que esta escritura. Nada de lo anterior «baja» más allá de ella.</li><li><b><code>acquire</code></b> (en una lectura): todo lo que este hilo haga <b>después</b> ocurre después de esta lectura. Nada de lo posterior «sube» antes de ella.</li><li><b><code>seq_cst</code></b> (<i>sequentially consistent</i>): como <code>acq_rel</code>, y además hay <b>un solo orden total</b> de todas las operaciones <code>seq_cst</code> que todos los hilos ven igual. Es el valor por omisión de <code>std::atomic</code>.</li></ul><p>Cuando una lectura <code>acquire</code> lee el valor que escribió una escritura <code>release</code>, se dice que la escritura <b>sincroniza con</b> (<i>synchronizes-with</i>) la lectura, y todo lo que ocurrió antes de la escritura es visible después de la lectura. Con eso, <i>message passing</i> queda correcto:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;stdatomic.h&gt;</span>
+<span class="ln">int dato;</span>
+<span class="ln">atomic_int listo = 0;</span>
+<span class="ln"></span>
+<span class="ln">/* productor */</span>
+<span class="ln">dato = 42;</span>
+<span class="ln">atomic_store_explicit(&amp;listo, 1, memory_order_release);</span>
+<span class="ln"></span>
+<span class="ln">/* consumidor */</span>
+<span class="ln">while (atomic_load_explicit(&amp;listo, memory_order_acquire) == 0) ;</span>
+<span class="ln">usar(dato);                     /* garantizado: dato == 42 */</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-esquema" id="04-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 440" style="min-width:780px" role="img" aria-label="Message passing con release y acquire. El hilo productor escribe dato igual a 42 y después hace un store con release en listo igual a 1. El hilo consumidor hace un load con acquire de listo y, si ve 1, lee dato. La escritura con release impide que lo anterior, dato igual a 42, se reordene después de ella; la lectura con acquire impide que lo posterior, leer dato, se reordene antes de ella. Cuando el acquire lee el valor que escribió el release, se establece una relación sincroniza-con: todo lo que el productor hizo antes es visible para el consumidor después, así que lee 42." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s046-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s046-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s046-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s046-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s046-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s046-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">RELEASE Y ACQUIRE: EL PRODUCTOR PUBLICA, EL CONSUMIDOR ADQUIERE</text>
+<rect x="40" y="44" width="300" height="36" rx="6" class="c-enl"/>
+<text x="190" y="67" class="t t-b" text-anchor="middle">Hilo productor</text>
+<rect x="520" y="44" width="300" height="36" rx="6" class="c-apl"/>
+<text x="670" y="67" class="t t-b" text-anchor="middle">Hilo consumidor</text>
+<rect x="70" y="110" width="240" height="44" rx="6" class="caja"/>
+<text x="190" y="138" class="t t-s t-mono" text-anchor="middle">dato = 42;   (escritura normal)</text>
+<path d="M190 154 v22" class="ln" marker-end="url(#s046-m)" style="fill:none"/>
+<rect x="70" y="178" width="240" height="8" rx="2" class="c-enl"/>
+<rect x="70" y="190" width="240" height="50" rx="6" class="c-enl"/>
+<text x="190" y="211" class="t t-s t-b t-mono" text-anchor="middle">store_release(listo, 1)</text>
+<text x="190" y="229" class="t t-s t-m" text-anchor="middle">nada de lo anterior baja de aquí</text>
+<rect x="550" y="110" width="240" height="50" rx="6" class="c-apl"/>
+<text x="670" y="131" class="t t-s t-b t-mono" text-anchor="middle">r = load_acquire(listo)</text>
+<text x="670" y="149" class="t t-s t-m" text-anchor="middle">nada de lo posterior sube de aquí</text>
+<rect x="550" y="164" width="240" height="8" rx="2" class="c-apl"/>
+<path d="M670 172 v26" class="ln" marker-end="url(#s046-m)" style="fill:none"/>
+<rect x="550" y="200" width="240" height="44" rx="6" class="caja"/>
+<text x="670" y="228" class="t t-s t-mono" text-anchor="middle">if (r == 1) usar(dato);</text>
+<line x1="312" y1="214" x2="548" y2="136" class="ln s-fis ln-d" marker-end="url(#s046-fis)" style="stroke-width:2.2"/>
+<text x="430" y="160" class="t t-s t-b" text-anchor="middle" style="fill:var(--c-fis)">«sincroniza con»</text>
+<text x="430" y="176" class="t t-s t-m" text-anchor="middle">(si el acquire lee 1)</text>
+<rect x="40" y="290" width="780" height="124" rx="8" class="caja"/>
+<text x="54" y="314" class="t t-b" text-anchor="start">Garantía: si el consumidor ve listo == 1, ve también dato == 42.</text>
+<text x="54" y="338" class="t t-s" text-anchor="start">• En x86 (TSO), release y acquire cuestan una instrucción mov normal: el hardware ya ordena lecturas con lecturas y escrituras con escrituras.</text>
+<text x="54" y="356" class="t t-s" text-anchor="start">• En ARMv8 son instrucciones propias: stlr (store-release) y ldar (load-acquire). En RISC-V, fences alrededor de un acceso normal.</text>
+<text x="54" y="374" class="t t-s" text-anchor="start">• Sin ellas, el compilador y el hardware pueden publicar listo = 1 antes que dato = 42, o leer dato antes que listo.</text>
+<text x="54" y="396" class="t t-s t-m" text-anchor="start">• Release/acquire no impiden store buffering: para eso hace falta seq_cst (o una barrera completa).</text>
+</svg></div><figcaption><b>Release y acquire.</b> Dos columnas: el productor escribe <code>dato = 42</code> y publica con un <code>store_release</code>; el consumidor lee con <code>load_acquire</code> y, si ve 1, usa <code>dato</code>. Cada operación es un muro en un sentido: lo anterior al release no baja, lo posterior al acquire no sube. Una flecha de «sincroniza con» une las dos. Debajo, cuánto cuesta en x86 y en ARM.</figcaption></figure><div class="prose"><p>El costo es el interesante. En <b>x86</b>, un <code>store</code> con <code>release</code> y un <code>load</code> con <code>acquire</code> son instrucciones <code>mov</code> normales: TSO ya ordena escrituras con escrituras y lecturas con lecturas, así que lo único que hay que impedir es que el <i>compilador</i> reordene. En <b>ARMv8</b> son instrucciones propias (<code>stlr</code>, <code>ldar</code>). Pero <code>release/acquire</code> <b>no alcanza para store buffering</b>: hace falta <code>seq_cst</code>, que en x86 se compila con un <code>xchg</code> o un <code>mov</code> más <code>mfence</code>, y ahí el costo sí aparece. Por eso se usa <code>seq_cst</code> por omisión (es el más fácil de razonar) y se baja a <code>acquire/release</code> en el código caliente cuando se sabe por qué.</p><p>Java llegó a lo mismo por otro camino. Su modelo (JSR-133, <i>Java Specification Request</i> 133, 2004, de Manson, Pugh y Adve) dice que las lecturas y escrituras de un campo <code>volatile</code> se ordenan como <code>seq_cst</code> (con un orden total), que <code>synchronized</code> y los cerrojos de <code>java.util.concurrent</code> establecen relaciones de <i>happens-before</i> al soltar y adquirir, y que, desde Java 9, <code>VarHandle</code> ofrece <code>getAcquire</code> y <code>setRelease</code> para el control fino. Detrás de ambos está un resultado de Adve y Hill (1990): un programa <b>sin carreras de datos</b> (<i>data-race-free</i>) se comporta como si el modelo fuera secuencialmente consistente. Una <b>carrera de datos</b> (<i>data race</i>) es un par de accesos a la misma variable por hilos distintos, al menos uno de escritura, sin orden de sincronización entre ellos; en C y C++ es comportamiento indefinido. El contrato es: usa cerrojos o atómicos en todo lo compartido, y el lenguaje te da SC; sal de ahí por tu cuenta. Los cerrojos, por dentro, son justo un <code>acquire</code> al tomarlos y un <code>release</code> al soltarlos: por eso protegen los datos que contienen (la construcción de un cerrojo está en <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">Condiciones de carrera y cerrojos</a>, y los semáforos y monitores en el <a href="https://aaramirez.github.io/sistemas-operativos/07-semaforos-y-monitores.html" target="_blank" rel="noopener">capítulo siguiente de ese curso</a>).</p></div></section>
+<section><h2>Operaciones atómicas y estructuras sin cerrojos; el problema ABA</h2><div class="prose"><p>Una <b>operación atómica</b> (<i>atomic operation</i>) lee y escribe una dirección como un solo paso indivisible. Las que traen los lenguajes son pocas: <code>load</code>, <code>store</code>, <code>exchange</code> (leer y poner), <code>fetch_add</code> y las de bit (<code>fetch_or</code>, <code>fetch_and</code>) y <b>comparar e intercambiar</b> (<i>compare-and-swap</i>, CAS: «si vale lo que espero, ponle esto; si no, dime lo que vale»). En x86 se compilan con el prefijo <code>lock</code> (<code>lock xadd</code>, <code>lock cmpxchg</code>); en ARM y RISC-V, con una pareja de lectura reservada y escritura condicionada (<code>ldxr</code>/<code>stxr</code>, <code>lr</code>/<code>sc</code>) o instrucciones atómicas directas. Para contar sin perder incrementos, sin cerrojo:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">atomic_long contador;</span>
+<span class="ln">atomic_fetch_add_explicit(&amp;contador, 1, memory_order_relaxed);   /* un solo paso indivisible */</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El contador atómico resuelve la carrera del <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">capítulo de Sistemas operativos</a>, pero <b>no hace gratis la contención</b>. Si todos los hilos le suman al mismo contador, la línea que lo contiene debe pasar de una caché a otra en cada incremento, con MESI: cada <code>fetch_add</code> necesita la línea en exclusiva. Con el programa <code>04-atomicos.c</code>, cada hilo suma 10 millones de veces:</p><div class="tbl"><table><thead><tr><th>Hilos</th><th>Un atómico compartido</th><th>Un contador por hilo (suma al final)</th></tr></thead><tbody><tr><td>1</td><td>59 ms</td><td>15 ms</td></tr><tr><td>2</td><td>177 ms</td><td>15 ms</td></tr><tr><td>4</td><td>442 ms</td><td>16 ms</td></tr></tbody></table></div><p>Con cuatro hilos el contador compartido tarda <b>unas 28 veces</b> más que contar cada uno en lo suyo y sumar al final, aunque no tiene cerrojos ni bloquea a nadie. Es otra forma del límite de Amdahl: un dato compartido y escrito por todos es una parte secuencial. La lección práctica se repetirá en OpenMP (<i>Open Multi-Processing</i>, extensión de C para repartir un bucle entre hilos) y en la GPU (<i>graphics processing unit</i>, unidad de procesamiento gráfico): <b>cuenta en local y combina al final</b> (una <i>reducción</i>, capítulo 5).</p><p>Una estructura <b>sin cerrojos</b> (<i>lock-free</i>) garantiza que algún hilo siempre avanza, aunque otros se detengan. Se construye con CAS. Herlihy demostró en 1991 que CAS es <b>universal</b>: con ella se puede implementar cualquier objeto compartido sin esperas. El ejemplo clásico es la pila de Treiber (1986): el tope es un puntero atómico, y apilar es repetir «apunta el nodo nuevo al tope viejo; intenta con CAS cambiar el tope».</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">void apilar(Nodo *n) {</span>
+<span class="ln">    Nodo *tope;</span>
+<span class="ln">    do {</span>
+<span class="ln">        tope = atomic_load(&amp;cabeza);</span>
+<span class="ln">        n-&gt;siguiente = tope;</span>
+<span class="ln">    } while (!atomic_compare_exchange_weak(&amp;cabeza, &amp;tope, n));    /* si cambió, reintenta */</span>
+<span class="ln">}</span>
+<span class="ln">Nodo *desapilar(void) {</span>
+<span class="ln">    Nodo *tope, *sig;</span>
+<span class="ln">    do {</span>
+<span class="ln">        tope = atomic_load(&amp;cabeza);</span>
+<span class="ln">        if (tope == NULL) return NULL;</span>
+<span class="ln">        sig = tope-&gt;siguiente;</span>
+<span class="ln">    } while (!atomic_compare_exchange_weak(&amp;cabeza, &amp;tope, sig));  /* ¿y si tope fue reciclado? */</span>
+<span class="ln">    return tope;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><code>desapilar</code> esconde el problema <b>ABA</b>, llamado así por los valores que ve la memoria: A, luego B, luego A otra vez. El hilo 1 lee <code>tope = A</code> y <code>sig = B</code> y es interrumpido. El hilo 2 desapila A, desapila B, y vuelve a apilar A (el mismo nodo, reciclado; ahora <code>A.siguiente</code> es otra cosa o nada). El hilo 1 retoma, y su CAS compara el tope con A: <b>es igual</b>, así que tiene éxito y pone <code>B</code> como tope... pero B ya fue desapilado y quizá liberado. La pila apunta a basura. El CAS compara valores, no historias.</p></div><figure class="fig fig-flujo" id="04-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:780px" role="img" aria-label="Diagrama de secuencia del problema ABA en una pila sin cerrojos. Participantes: el hilo 1, la pila compartida y el hilo 2. La pila empieza como A, B, C, con A en el tope. 1, el hilo 1 lee el tope A y el siguiente B, y se interrumpe. 2, el hilo 2 desapila A y desapila B; la pila queda con C y B se libera. 3, el hilo 2 apila A otra vez; la pila queda A, C. 4, el hilo 1 retoma y hace compare-and-swap esperando A: el tope sigue siendo A, así que tiene éxito y pone B como tope. Resultado: la pila apunta a B, que ya fue liberado, y C se perdió." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s046a-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s046a-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s046a-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">EL PROBLEMA ABA: EL CAS VE EL MISMO VALOR Y NO VE LO QUE PASÓ ENTRE TANTO</text>
+<rect x="40" y="40" width="140" height="46" rx="6" class="c-enl"/>
+<text x="110" y="60" class="t t-s t-b" text-anchor="middle">Hilo 1</text>
+<text x="110" y="76" class="t t-xs t-m" text-anchor="middle">desapila</text>
+<line x1="110" y1="86" x2="110" y2="440" class="vida"/>
+<rect x="290" y="40" width="140" height="46" rx="6" class="c-fis"/>
+<text x="360" y="60" class="t t-s t-b" text-anchor="middle">Pila</text>
+<text x="360" y="76" class="t t-xs t-m" text-anchor="middle">A → B → C</text>
+<line x1="360" y1="86" x2="360" y2="440" class="vida"/>
+<rect x="530" y="40" width="140" height="46" rx="6" class="c-apl"/>
+<text x="600" y="60" class="t t-s t-b" text-anchor="middle">Hilo 2</text>
+<text x="600" y="76" class="t t-xs t-m" text-anchor="middle">desapila y apila</text>
+<line x1="600" y1="86" x2="600" y2="440" class="vida"/>
+<line x1="114" y1="116" x2="356" y2="116" class="ln s-enl" marker-end="url(#s046a-enl)" style="stroke-width:1.8"/>
+<text x="235" y="108" class="t t-s t-b k-enl" text-anchor="middle">① lee tope = A y sig = B</text>
+<rect x="280" y="126" width="160" height="26" rx="6" class="caja"/>
+<text x="360" y="143" class="t t-s t-mono" text-anchor="middle">pila: A → B → C</text>
+<rect x="50" y="126" width="120" height="26" rx="6" class="caja"/>
+<text x="110" y="143" class="t t-s t-mono" text-anchor="middle">se interrumpe</text>
+<text x="110" y="235" class="t t-s t-m" text-anchor="middle">(suspendido)</text>
+<line x1="596" y1="196" x2="364" y2="196" class="ln s-apl" marker-end="url(#s046a-apl)" style="stroke-width:1.8"/>
+<text x="480" y="188" class="t t-s t-b k-apl" text-anchor="middle">② desapila A, desapila B</text>
+<rect x="260" y="206" width="200" height="26" rx="6" class="caja"/>
+<text x="360" y="223" class="t t-s t-mono" text-anchor="middle">pila: C (B liberado)</text>
+<line x1="596" y1="276" x2="364" y2="276" class="ln s-apl" marker-end="url(#s046a-apl)" style="stroke-width:1.8"/>
+<text x="480" y="268" class="t t-s t-b k-apl" text-anchor="middle">③ apila A otra vez</text>
+<rect x="280" y="286" width="160" height="26" rx="6" class="caja"/>
+<text x="360" y="303" class="t t-s t-mono" text-anchor="middle">pila: A → C</text>
+<line x1="114" y1="356" x2="356" y2="356" class="ln s-enl" marker-end="url(#s046a-enl)" style="stroke-width:1.8"/>
+<text x="235" y="348" class="t t-s t-b k-enl" text-anchor="middle">④ CAS: espero A, pongo B</text>
+<line x1="356" y1="380" x2="114" y2="380" class="ln s-fis" marker-end="url(#s046a-fis)"/>
+<text x="235" y="397" class="t t-s t-mono" text-anchor="middle">el tope es A: éxito</text>
+<rect x="280" y="406" width="160" height="26" rx="6" class="caja"/>
+<text x="360" y="423" class="t t-s t-mono" text-anchor="middle">pila: B → ¿?</text>
+<line x1="700" y1="106" x2="700" y2="160" class="ln"/>
+<text x="712" y="130" class="t t-s t-b" text-anchor="start">Lectura</text>
+<text x="712" y="146" class="t t-s t-m" text-anchor="start">el hilo 1 anota</text>
+<line x1="700" y1="180" x2="700" y2="316" class="ln"/>
+<text x="712" y="236" class="t t-s t-b" text-anchor="start">Interferencia</text>
+<text x="712" y="252" class="t t-s t-m" text-anchor="start">el hilo 2 cambia</text>
+<text x="712" y="266" class="t t-s t-m" text-anchor="start">la pila y deja</text>
+<text x="712" y="280" class="t t-s t-m" text-anchor="start">el mismo tope</text>
+<line x1="700" y1="340" x2="700" y2="434" class="ln"/>
+<text x="712" y="382" class="t t-s t-b" text-anchor="start">Comparación</text>
+<text x="712" y="398" class="t t-s t-m" text-anchor="start">de valores,</text>
+<text x="712" y="412" class="t t-s t-m" text-anchor="start">no de historias</text>
+<rect x="130" y="456" width="500" height="44" rx="8" class="caja"/>
+<text x="380" y="475" class="t t-b k-red" text-anchor="middle">Resultado: el tope apunta a B, ya liberado</text>
+<text x="380" y="492" class="t t-s t-m" text-anchor="middle">y C se perdió: la pila quedó corrupta</text>
+</svg></div><figcaption><b>El problema ABA paso a paso.</b> Tres participantes de izquierda a derecha: el hilo 1, la pila compartida y el hilo 2; el tiempo corre hacia abajo. ① El hilo 1 lee el tope A y su siguiente B, y se interrumpe. ② El hilo 2 desapila A y B; B se libera. ③ El hilo 2 apila A otra vez. ④ El hilo 1 retoma y su CAS (compara e intercambia) espera A: el tope es A, tiene éxito y deja B, ya liberado, como tope. A la derecha, la fase de cada paso; abajo, el resultado.</figcaption></figure><div class="prose"><p>Las defensas son de tres clases: un <b>contador de versión</b> junto al puntero (se compara el par, con un CAS de ancho doble: <code>cmpxchg16b</code> en x86-64), los <b>punteros de peligro</b> (<i>hazard pointers</i>, Michael 2004), en que cada hilo anuncia qué nodo está usando para que nadie lo libere ni lo recicle, y la <b>reclamación por épocas</b> (<i>epoch-based reclamation</i>, EBR) y <b>RCU</b> (<i>read-copy-update</i>, el mecanismo de Linux), en que se libera un nodo solo cuando ningún lector puede tenerlo. En lenguajes con recolector de basura, como Java, el ABA de las referencias casi no existe: un nodo no se recicla mientras alguien lo apunte. La conclusión es práctica: escribir estructuras sin cerrojos es difícil y se hace con bibliotecas probadas (<code>java.util.concurrent</code>, <code>crossbeam</code> en Rust, Folly o Boost.Lockfree en C++), no a mano.</p></div></section>
+<section><h2>Falsa compartición: dos variables, una línea de caché (los cerrojos y semáforos están en Sistemas operativos)</h2><div class="prose"><p>El último caso junta todo lo anterior. La coherencia opera por <b>líneas de 64 bytes</b>, no por variables. Si dos variables independientes viven en la misma línea, y dos núcleos escriben cada uno la suya, el protocolo las trata como un solo dato: cada escritura invalida la línea en el otro núcleo, y la línea viaja de ida y vuelta aunque <b>nunca se comparta un valor</b>. Se llama <b>falsa compartición</b> (<i>false sharing</i>).</p></div><div class="analogia"><b>Imagínalo así</b><p>Dos amigos escriben en la misma hoja de papel, cada uno en su mitad. Aunque no escriban en el mismo renglón, solo uno puede tener la hoja en la mano. Cada vez que uno escribe una palabra, el otro tiene que esperar a que se la pasen, escribir la suya y devolverla. La hoja es la línea de caché: se paga por la hoja entera aunque se use una esquina.</p></div><div class="prose"><p>El ejemplo típico es un arreglo de contadores, uno por hilo:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">long cuenta[4];                       /* 4 × 8 B = 32 B: ¡caben en una sola línea! */</span>
+<span class="ln">/* cada hilo t hace: */  for (...) cuenta[t]++;</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Los cuatro contadores son independientes (cada hilo toca el suyo), el programa es correcto y <b>no hay carrera de datos</b>, pero los cuatro caen en la misma línea, y el rendimiento se parece al de un solo contador compartido. La medición con el programa <code>04-falsa-comparticion.c</code>, con hilos POSIX (<i>Portable Operating System Interface</i>, la interfaz estándar de hilos de Unix), cien millones de incrementos por hilo y el contador de <code>long</code> de cada hilo separado del anterior por un relleno de 0 a 64 bytes, en el equipo de referencia:</p><div class="tbl"><table><thead><tr><th>Hilos</th><th>Contadores juntos (0 B)</th><th>Relleno 56 B</th><th>Relleno 64 B</th></tr></thead><tbody><tr><td>1</td><td>153 ms</td><td>(no aplica)</td><td>(no aplica)</td></tr><tr><td>2</td><td>214 ms</td><td>166 ms</td><td>159 ms</td></tr><tr><td>4</td><td>372 ms</td><td>158 ms</td><td>160 ms</td></tr></tbody></table></div></div><figure class="fig fig-comparacion" id="04-diagrama-7"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:780px" role="img" aria-label="Falsa compartición. Arriba a la izquierda, dos contadores de 8 bytes en la misma línea de caché de 64 bytes: el núcleo 0 escribe en el suyo, el núcleo 1 en el otro, y la línea viaja de una caché a la otra aunque no comparten ningún dato. Arriba a la derecha, con un relleno de 56 bytes cada contador queda en su propia línea y no hay tráfico. Abajo, tiempos medidos en el equipo de referencia con cien millones de incrementos por hilo: un hilo, 153 ms; dos hilos con los contadores juntos, 214 ms, y separados, 166 ms; cuatro hilos juntos, 372 ms, con 56 bytes de relleno, 158 ms, y con 64 bytes, 160 ms." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="s047-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-fis"/></marker><marker id="s047-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-enl"/></marker><marker id="s047-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-red"/></marker><marker id="s047-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-tra"/></marker><marker id="s047-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="k-apl"/></marker><marker id="s047-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="fl-muted"/></marker></defs>
+<text x="20" y="22" class="t t-xs t-b t-m" text-anchor="start">FALSA COMPARTICIÓN: DOS VARIABLES, UNA LÍNEA DE CACHÉ</text>
+<text x="20" y="52" class="t t-b k-apl" text-anchor="start">Juntos: una sola línea</text>
+<rect x="20" y="64" width="360" height="40" rx="6" class="c-apl"/>
+<rect x="26" y="70" width="80" height="28" rx="6" class="c-enl"/>
+<text x="66" y="89" class="t t-s t-b" text-anchor="middle">a (8 B)</text>
+<rect x="112" y="70" width="80" height="28" rx="6" class="c-red"/>
+<text x="152" y="89" class="t t-s t-b" text-anchor="middle">b (8 B)</text>
+<text x="286" y="89" class="t t-s t-m" text-anchor="middle">otros 48 B</text>
+<text x="20" y="122" class="t t-s t-m" text-anchor="start">una línea de 64 bytes</text>
+<rect x="20" y="140" width="100" height="34" rx="6" class="c-enl"/>
+<text x="70" y="162" class="t t-xs t-b" text-anchor="middle">núcleo 0 escribe a</text>
+<rect x="280" y="140" width="100" height="34" rx="6" class="c-red"/>
+<text x="330" y="162" class="t t-xs t-b" text-anchor="middle">núcleo 1 escribe b</text>
+<path d="M120 152 C170 124 230 124 280 152" class="ln s-apl" marker-end="url(#s047-apl)" style="fill:none;stroke-width:1.8"/>
+<path d="M280 164 C230 192 170 192 120 164" class="ln s-apl" marker-end="url(#s047-apl)" style="fill:none;stroke-width:1.8"/>
+<text x="200" y="214" class="t t-s t-b k-apl" text-anchor="middle">la línea viaja en cada escritura</text>
+<text x="450" y="52" class="t t-b k-enl" text-anchor="start">Separados: una línea cada uno</text>
+<rect x="450" y="64" width="170" height="40" rx="6" class="c-enl"/>
+<rect x="456" y="70" width="80" height="28" rx="6" class="c-enl"/>
+<text x="496" y="89" class="t t-s t-b" text-anchor="middle">a (8 B)</text>
+<text x="580" y="89" class="t t-s t-m" text-anchor="middle">relleno</text>
+<rect x="640" y="64" width="170" height="40" rx="6" class="c-red"/>
+<rect x="646" y="70" width="80" height="28" rx="6" class="c-red"/>
+<text x="686" y="89" class="t t-s t-b" text-anchor="middle">b (8 B)</text>
+<text x="770" y="89" class="t t-s t-m" text-anchor="middle">relleno</text>
+<text x="450" y="122" class="t t-s t-m" text-anchor="start">dos líneas, una por núcleo</text>
+<rect x="450" y="140" width="100" height="34" rx="6" class="c-enl"/>
+<text x="500" y="162" class="t t-xs t-b" text-anchor="middle">núcleo 0 escribe a</text>
+<rect x="710" y="140" width="100" height="34" rx="6" class="c-red"/>
+<text x="760" y="162" class="t t-xs t-b" text-anchor="middle">núcleo 1 escribe b</text>
+<text x="630" y="214" class="t t-s t-b k-enl" text-anchor="middle">cada línea se queda en su caché</text>
+<rect x="20" y="240" width="820" height="256" rx="8" class="caja"/>
+<text x="34" y="262" class="t t-b" text-anchor="start">Medido: cien millones de incrementos por hilo (el mejor de 20, el equipo de referencia, hilos POSIX)</text>
+<text x="34" y="296" class="t t-s" text-anchor="start">1 hilo</text>
+<rect x="220" y="278" width="209.642" height="24" rx="3" class="c-enl"/>
+<text x="437.642" y="296" class="t t-s t-b" text-anchor="start">153,2 ms</text>
+<text x="34" y="330" class="t t-s" text-anchor="start">2 hilos, juntos (0 B)</text>
+<rect x="220" y="312" width="292.842" height="24" rx="3" class="c-apl"/>
+<text x="520.842" y="330" class="t t-s t-b" text-anchor="start">214,0 ms</text>
+<text x="34" y="364" class="t t-s" text-anchor="start">2 hilos, relleno 56 B</text>
+<rect x="220" y="346" width="227.021" height="24" rx="3" class="c-enl"/>
+<text x="455.021" y="364" class="t t-s t-b" text-anchor="start">165,9 ms</text>
+<text x="34" y="398" class="t t-s" text-anchor="start">4 hilos, juntos (0 B)</text>
+<rect x="220" y="380" width="509.326" height="24" rx="3" class="c-apl"/>
+<text x="737.326" y="398" class="t t-s t-b" text-anchor="start">372,2 ms</text>
+<text x="34" y="432" class="t t-s" text-anchor="start">4 hilos, relleno 56 B</text>
+<rect x="220" y="414" width="215.8" height="24" rx="3" class="c-enl"/>
+<text x="443.8" y="432" class="t t-s t-b" text-anchor="start">157,7 ms</text>
+<text x="34" y="466" class="t t-s" text-anchor="start">4 hilos, relleno 64 B</text>
+<rect x="220" y="448" width="218.674" height="24" rx="3" class="c-enl"/>
+<text x="446.674" y="466" class="t t-s t-b" text-anchor="start">159,8 ms</text>
+</svg></div><figcaption><b>Falsa compartición, medida.</b> Arriba, dos contadores de 8 bytes en la misma línea de 64 bytes (a la izquierda) y en líneas distintas (a la derecha). Abajo, los tiempos del equipo de referencia: con dos hilos, juntos tardan 214 ms contra 166 ms; con cuatro, 372 ms contra 158 ms. Hacer 4 veces más trabajo en 4 hilos tarda lo mismo que uno solo, <b>solo si cada hilo escribe en su propia línea</b>.</figcaption></figure><div class="prose"><p>Con cuatro hilos y 56 bytes de relleno, el tiempo es el de un hilo solo (158 ms contra 153): la escalabilidad es perfecta. Con los contadores juntos tarda 372 ms, <b>2,4 veces más</b>, para el mismo trabajo: la aceleración real es 1,65 en vez de 3,9. El efecto con solo dos hilos es más modesto (1,3 veces), y depende del programa: este bucle está limitado por el reenvío de la escritura a la lectura siguiente, y con instrucciones atómicas o con más hilos las diferencias son mucho mayores. Con 56 bytes de relleno ya basta, porque el segundo contador cae en el byte 64, que es la línea siguiente.</p></div><div class="lab" id="04-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Falsa compartición: separa dos contadores por un relleno de 0 a 64 bytes y mira cambiar el tiempo</h3></div><p class="hint">Con 2 hilos, mueve el relleno de 0 a 48: los dos contadores siguen en la misma línea y el tiempo no baja (214 a 238 ms). En 56 los separa y el tiempo cae a 166 ms. Pasa a 4 hilos y mira cómo, con rellenos intermedios, solo algunos contadores comparten línea.</p><style>
+[id="04-lab-3"] .m4c-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="04-lab-3"] .m4c-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="04-lab-3"] .m4c-svg .m{fill:var(--muted)}
+[id="04-lab-3"] .m4c-svg .cl{fill:var(--card)}
+</style>
+<div class="opciones">
+  <label>Hilos (cada uno con su contador de 8 bytes)
+    <select id="m4c-h"><option value="2" selected>2 hilos</option><option value="4">4 hilos</option></select>
+  </label>
+</div>
+<div class="ctls">
+  <div class="ctl"><label for="m4c-p">Relleno entre contadores (bytes)</label><output id="m4c-p-o"></output><input type="range" id="m4c-p" min="0" max="64" step="8" value="0"></div>
+</div>
+<svg class="m4c-svg" id="m4c-svg" viewBox="0 0 700 360" role="img" aria-label="Las líneas de caché de 64 bytes de la memoria con los contadores de cada hilo colocados según el relleno elegido, y una barra con el tiempo medido en el equipo de referencia"></svg>
+<div class="readout texto" id="m4c-out" aria-live="polite"></div>
+<p class="hint">Un navegador no puede medir falsa compartición de verdad (no controla en qué núcleo corre cada hilo), así que este laboratorio dibuja la <em>geometría</em> y muestra los tiempos que el programa del capítulo midió en el equipo de referencia (Core i7-6700, hilos POSIX, cien millones de incrementos por hilo, el mejor de 20 corridas). Los contadores son <code>long</code> de 8 bytes; el contador del hilo <code>k</code> empieza en <code>k × (8 + relleno)</code>, con la región alineada a 64 bytes. Los tiempos dependen del equipo.</p></div><div class="prose"><p>La solución es <b>separar</b> lo que escriben núcleos distintos, de varias maneras. Alinear y rellenar: <code>struct { _Alignas(64) long v; } cuenta[4];</code> en C11, <code>alignas(64)</code> o <code>std::hardware_destructive_interference_size</code> (C++17) en C++, <code>@Contended</code> en Java (con eso se escribe <code>LongAdder</code>, la versión del contador compartido que reparte las sumas en celdas separadas), <code>____cacheline_aligned_in_smp</code> en el núcleo de Linux. Mejor aún, <b>no escribir en memoria compartida en el bucle caliente</b>: acumular en una variable local (un registro) y escribir el total una sola vez al final. Es la forma que tiene la cláusula <code>reduction</code> de OpenMP (capítulo 5).</p><p>Para encontrar la falsa compartición en un programa que ya existe, en Linux la herramienta es <code>perf c2c</code> (<i>cache-to-cache</i>): registra qué líneas se disputan entre núcleos y qué direcciones y hilos las tocan. El síntoma sin herramienta es siempre el mismo: la aceleración con más hilos es mucho peor que la del cálculo, aunque no haya cerrojos ni carreras.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mide la falsa compartición: dos hilos que incrementan contadores vecinos y luego separados</h3></div><p>Vas a guardar un programa de C de unas 50 líneas que lanza hilos POSIX que incrementan cada uno su propio contador, y a correrlo con los contadores juntos y separados por 56 y 64 bytes. Guárdalo como <code>falsa.c</code>. Solo hace cuentas en memoria y escribe tiempos.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;pthread.h&gt;</span>
+<span class="ln">#include &lt;stdio.h&gt;</span>
+<span class="ln">#include &lt;stdlib.h&gt;</span>
+<span class="ln">#include &lt;time.h&gt;</span>
+<span class="ln"></span>
+<span class="ln">#define VUELTAS 100000000L</span>
+<span class="ln"></span>
+<span class="ln">static double ahora(void) { struct timespec t; timespec_get(&amp;t, TIME_UTC); return t.tv_sec + t.tv_nsec * 1e-9; }</span>
+<span class="ln"></span>
+<span class="ln">static char region[1024] __attribute__((aligned(64)));</span>
+<span class="ln">static int hilos = 2;</span>
+<span class="ln"></span>
+<span class="ln">static void *cuenta(void *arg) {</span>
+<span class="ln">    volatile long *c = (volatile long *)arg;</span>
+<span class="ln">    for (long i = 0; i &lt; VUELTAS; i++) (*c)++;</span>
+<span class="ln">    return NULL;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static double correr(int relleno) {</span>
+<span class="ln">    pthread_t h[8];</span>
+<span class="ln">    double t0 = ahora();</span>
+<span class="ln">    for (int k = 0; k &lt; hilos; k++) {</span>
+<span class="ln">        volatile long *c = (volatile long *)(region + k * (8 + relleno));</span>
+<span class="ln">        *c = 0;</span>
+<span class="ln">        pthread_create(&amp;h[k], NULL, cuenta, (void *)c);</span>
+<span class="ln">    }</span>
+<span class="ln">    for (int k = 0; k &lt; hilos; k++) pthread_join(h[k], NULL);</span>
+<span class="ln">    return ahora() - t0;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    if (argc &gt; 1) hilos = atoi(argv[1]);</span>
+<span class="ln">    int n = argc &gt; 2 ? argc - 2 : 1;</span>
+<span class="ln">    for (int k = 0; k &lt; n; k++) {</span>
+<span class="ln">        int r = argc &gt; 2 ? atoi(argv[k + 2]) : 0;</span>
+<span class="ln">        double mejor = 1e30;</span>
+<span class="ln">        for (int rep = 0; rep &lt; 5; rep++) { double t = correr(r); if (t &lt; mejor) mejor = t; }</span>
+<span class="ln">        printf("%d hilos, relleno %2d B: %7.1f ms\n", hilos, r, mejor * 1e3);</span>
+<span class="ln">    }</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 41 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell, con GCC de MSYS2; con WSL usa los comandos de Linux)</p><div class="cmd-l"><code>gcc -O2 falsa.c -o falsa.exe -pthread</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\falsa.exe 4 0 56 64</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>clang -O2 falsa.c -o falsa</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./falsa 4 0 56 64</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>gcc -O2 falsa.c -o falsa -pthread</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>./falsa 4 0 56 64</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>El primer número es la cantidad de hilos (hasta 8) y los siguientes son los rellenos en bytes entre un contador y el siguiente: el programa imprime una línea por relleno.</span></li><li><span>Usa un número de hilos menor o igual al de núcleos físicos de tu procesador; con más, los hilos comparten núcleo (SMT, <i>simultaneous multithreading</i>, dos hilos por núcleo) y el efecto se mezcla con otros.</span></li><li><span>Corre varias veces y quédate con el menor tiempo: otros programas en el equipo agregan ruido.</span></li></ol><p><b>Qué observar:</b> que con relleno 0 el programa es notablemente más lento que con 56 o 64 bytes, aunque hace exactamente las mismas cuentas, sin cerrojos y sin compartir ningún dato. En el equipo de referencia, con 4 hilos: 372 ms juntos y 158 ms separados. El tamaño del efecto depende del procesador; la distancia mínima útil, de la línea de caché (64 bytes en casi todos los procesadores actuales; 128 en los Apple M1 y siguientes, así que ahí prueba también 120 y 128).</p></div><div class="ml"><b>En la práctica</b><p><b>Dónde aparece.</b> El <i>kernel</i> de Linux marca con <code>____cacheline_aligned_in_smp</code> las estructuras que escriben núcleos distintos (CPU, <i>central processing unit</i>, el procesador). En Java, <code>LongAdder</code> y las clases de <code>java.util.concurrent</code> reparten el contador en celdas separadas con <code>@Contended</code> para que las escrituras de hilos distintos no choquen. Las colas de alto rendimiento (el <i>Disruptor</i> de LMAX) rellenan sus índices para que el del productor y el del consumidor estén en líneas distintas. En C++, <code>std::hardware_destructive_interference_size</code> da el tamaño mínimo de separación. Y en cualquier revisión de código concurrente se mira dónde hay un <code>relaxed</code> o un acceso sin marcar que debería ser <code>acquire</code> o <code>release</code>.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Cada núcleo tiene copias de la memoria en sus cachés. La <b>coherencia</b> (el protocolo <b>MESI</b> y sus variantes) hace que, para cada dirección, haya muchos lectores o un solo escritor y todos vean las escrituras en el mismo orden; lo paga el tráfico entre cachés. La <b>consistencia</b> dice qué orden ven los hilos entre direcciones distintas: la <b>secuencial</b> de Lamport es la natural, pero el hardware no la da por rendimiento; <b>x86</b> ofrece <b>TSO</b> (una lectura puede adelantarse a una escritura anterior: aparece (0, 0) en <i>store buffering</i>) y <b>ARM</b> y <b>RISC-V</b>, un modelo relajado (en <i>message passing</i> se puede ver la bandera sin el dato). Los lenguajes ofrecen <b>atómicos con órdenes de memoria</b> (<code>relaxed</code>, <code>acquire</code>, <code>release</code>, <code>seq_cst</code>), y los programas <b>sin carreras de datos</b> se comportan como secuencialmente consistentes. Un atómico compartido evita la carrera, pero no la contención; el <b>ABA</b> es el error clásico de las estructuras sin cerrojos; y la <b>falsa compartición</b>, dos variables independientes en una línea de 64 bytes, cuesta en el equipo de referencia 2,4 veces con 4 hilos solo por la distancia en memoria.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué invariante mantiene un protocolo de coherencia sobre una línea de caché?</summary><p>En cada momento, una línea tiene muchos lectores o un solo escritor, y las escrituras a una misma dirección las ven todos los núcleos en el mismo orden.</p></details><details><summary>En MESI, un núcleo tiene la línea en E y la escribe. ¿Qué mensajes manda y en qué estado queda? ¿Y si la tenía en S?</summary><p>Desde E no manda ninguno: pasa a M en silencio, porque nadie más tiene copia. Desde S manda <code>BusUpgr</code> para que los demás la invaliden, y también queda en M.</p></details><details><summary>Con <i>store buffering</i> (<code>x = y = 0</code>; hilo 1 <code>x = 1; r1 = y</code>; hilo 2 <code>y = 1; r2 = x</code>), ¿qué resultados permiten la consistencia secuencial y TSO?</summary><p>SC permite (0, 1), (1, 0) y (1, 1). TSO agrega (0, 0), porque cada lectura puede adelantarse a la escritura anterior del mismo hilo, que espera en el búfer de escritura.</p></details><details><summary>¿Por qué <code>release</code> en la escritura y <code>acquire</code> en la lectura bastan para <i>message passing</i> pero no para <i>store buffering</i>?</summary><p>En MP basta que lo anterior a la escritura no baje y lo posterior a la lectura no suba: así ver la bandera implica ver el dato. En SB hay que impedir que una lectura se adelante a una escritura anterior <b>a otra dirección</b> y, además, que todos vean un mismo orden total: eso lo da <code>seq_cst</code> o una barrera completa.</p></details><details><summary>Dos hilos incrementan <code>cuenta[0]</code> y <code>cuenta[1]</code> de un arreglo de <code>long</code>. El programa es correcto y no tiene carreras. ¿Por qué puede ir mucho más lento que con dos arreglos separados?</summary><p>Los dos <code>long</code> (16 bytes) caen en la misma línea de 64 bytes, y cada escritura invalida la línea en el otro núcleo: es falsa compartición. Separarlos 64 bytes los pone en líneas distintas.</p></details><details><summary>¿Qué agregan el estado F de MESIF (Intel) y el O de MOESI (AMD) a MESI?</summary><p>F (<i>Forward</i>): de las cachés que comparten una línea, solo una responde a los pedidos. O (<i>Owned</i>): una caché con la línea modificada puede compartirla sin escribirla antes en la memoria.</p></details><details><summary>En la pila de Treiber, ¿por qué el CAS de <code>desapilar</code> puede tener éxito y dejar la pila corrupta?</summary><p>Porque compara solo el valor del puntero: si entre la lectura y el CAS otro hilo sacó A y B y volvió a apilar A, el tope vuelve a ser A y el CAS pasa, pero el <code>siguiente</code> que se había leído (B) ya no es válido. Es el problema ABA.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es el modelo de memoria de ARMv8 y por qué se llama «multi-copy atomic»? ¿Qué cambió respecto de ARMv7?<small>Pista: busca «ARMv8 multi-copy atomic memory model Pulte simplifying ARM concurrency».</small></li><li>¿Qué es la memoria transaccional por hardware (Intel TSX, <i>Transactional Synchronization Extensions</i>) y qué hace con la coherencia de las cachés?<small>Pista: busca «hardware transactional memory TSX cache coherence abort».</small></li><li>¿Qué diferencia hay entre una estructura <i>lock-free</i> y una <i>wait-free</i>, y por qué casi siempre se usa la primera?<small>Pista: busca «wait-free lock-free obstruction-free Herlihy progress guarantees».</small></li><li>¿Qué es el modelo de memoria de Rust y en qué se parece al de C++? ¿Qué hace <code>std::sync::atomic::Ordering</code>?<small>Pista: busca «Rust atomics and locks memory ordering Mara Bos».</small></li><li>¿Qué es la herramienta de verificación <code>herd7</code> y los <i>litmus tests</i>? ¿Cómo se prueba un modelo de memoria?<small>Pista: busca «herd7 litmus tests memory model diy».</small></li><li>¿Cuándo es mejor la reclamación por épocas que los punteros de peligro, y qué pasa si un hilo se queda detenido dentro de una época?<small>Pista: busca «epoch-based reclamation crossbeam hazard pointers comparison».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://research.swtch.com/hwmm" target="_blank" rel="noopener">Russ Cox, «Hardware Memory Models» <small>los modelos de x86, ARM y POWER con ejemplos mínimos y claros, en inglés</small></a><a class="vid" href="https://preshing.com/20120515/memory-reordering-caught-in-the-act/" target="_blank" rel="noopener">Preshing on Programming, «Memory Reordering Caught in the Act» <small>el experimento de <i>store buffering</i> en un x86 real, en inglés</small></a><a class="vid" href="https://www.cl.cam.ac.uk/~pes20/weakmemory/cacm.pdf" target="_blank" rel="noopener">Sewell y otros, «x86-TSO: A Rigorous and Usable Programmer's Model for x86 Multiprocessors» (2010) <small>el modelo formal de TSO, en inglés</small></a><a class="vid" href="https://en.cppreference.com/w/cpp/atomic/memory_order" target="_blank" rel="noopener">cppreference, <code>std::memory_order</code> <small>la definición precisa de <code>relaxed</code>, <code>acquire</code>, <code>release</code> y <code>seq_cst</code>, en inglés</small></a><a class="vid" href="https://lamport.azurewebsites.net/pubs/multi.pdf" target="_blank" rel="noopener">Lamport, «How to Make a Multiprocessor Computer That Correctly Executes Multiprocess Programs» (1979) <small>el artículo de la consistencia secuencial, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="04-lab-1"]');
+const $=id=>raiz.querySelector('#m4a-'+id);
+const NOM={M:'modificada',E:'exclusiva',S:'compartida',I:'inválida'};
+let est,val,mem,cnt,bus,inv,vol,hit,reg,paso;
+const ESC=[[0,'L'],[0,'E'],[1,'L'],[2,'L'],[1,'E'],[3,'E'],[0,'L']];
+function reinicia(){est=['I','I','I','I'];val=[null,null,null,null];mem=0;cnt=0;bus=0;inv=0;vol=0;hit=0;reg=[];paso=0;pinta('Línea en memoria con x = 0 y ninguna caché la tiene. Elige un núcleo y pulsa «Lee» o «Escribe», o avanza el escenario del capítulo.');}
+function log(t){reg.unshift(t);if(reg.length>40)reg.pop();}
+function lee(c){
+  const n='N'+c;
+  if(est[c]!=='I'){hit++;log(n+' lee x: acierta en su caché ('+est[c]+'), sin mensaje.');return n+' lee x y la línea está en su caché en estado '+est[c]+': acierta y no se manda ningún mensaje al bus.';}
+  bus++;
+  const otros=[0,1,2,3].filter(i=>i!==c&&est[i]!=='I');
+  const dueno=otros.find(i=>est[i]==='M');
+  let t=n+' lee x y falla: manda BusRd. ';
+  if(dueno!==undefined){mem=val[dueno];vol++;est[dueno]='S';est[c]='S';val[c]=val[dueno];t+='N'+dueno+' la tenía modificada: vuelca el dato a la memoria (x = '+mem+') y pasa a S. '+n+' queda en S.';}
+  else if(otros.length){otros.forEach(i=>{est[i]='S';});est[c]='S';val[c]=val[otros[0]];t+='Otra caché la tiene ('+otros.map(i=>'N'+i).join(', ')+'): responde, y todas quedan en S.';}
+  else{est[c]='E';val[c]=mem;t+='Nadie más la tiene: la memoria responde y '+n+' queda en E (exclusiva).';}
+  log(t);return t;
+}
+function escribe(c){
+  const n='N'+c;cnt++;
+  const v=cnt;
+  if(est[c]==='M'){val[c]=v;hit++;log(n+' escribe x = '+v+': ya era M, sin mensaje.');return n+' escribe x = '+v+' con la línea en M: acierta y no hay mensaje. Es el caso barato: nadie más tiene copia.';}
+  if(est[c]==='E'){val[c]=v;est[c]='M';hit++;log(n+' escribe x = '+v+': E pasa a M en silencio.');return n+' escribe x = '+v+' con la línea en E: pasa a M sin mensaje, porque nadie más la tiene. La memoria sigue con x = '+mem+'.';}
+  bus++;
+  const otros=[0,1,2,3].filter(i=>i!==c&&est[i]!=='I');
+  let t;
+  if(est[c]==='S'){
+    otros.forEach(i=>{est[i]='I';val[i]=null;inv++;});
+    est[c]='M';val[c]=v;t=n+' escribe x = '+v+' con la línea en S: manda BusUpgr y '+(otros.length?otros.map(i=>'N'+i).join(', ')+' invalidan su copia (pasan a I)':'nadie más tiene copia')+'. '+n+' queda en M; la memoria sigue con x = '+mem+'.';
+  }else{
+    const dueno=otros.find(i=>est[i]==='M');
+    t=n+' escribe x = '+v+' sin tener la línea: manda BusRdX. ';
+    if(dueno!==undefined){mem=val[dueno];vol++;t+='N'+dueno+' la tenía modificada: vuelca (x = '+mem+') y se invalida. ';}
+    otros.forEach(i=>{if(est[i]!=='I')inv++;est[i]='I';val[i]=null;});
+    est[c]='M';val[c]=v;t+=(otros.length&&dueno===undefined?otros.map(i=>'N'+i).join(', ')+' invalidan su copia. ':'')+n+' queda en M.';
+  }
+  log(t);return t;
+}
+function pinta(msg){
+  $('nu').innerHTML=[0,1,2,3].map(c=>'<div class="m4a-n"><h4>Núcleo '+c+'</h4><div class="m4a-e m4a-'+est[c]+'">'+est[c]+'<small>'+NOM[est[c]]+(val[c]!==null?' · x = '+val[c]:'')+'</small></div><div class="m4a-b"><button type="button" data-a="L" data-c="'+c+'">Lee</button><button type="button" data-a="E" data-c="'+c+'">Escribe</button></div></div>').join('');
+  $('mem').textContent='x = '+mem;
+  const viejo=[0,1,2,3].some(i=>est[i]==='M');
+  $('memn').textContent=viejo?'(desactualizada: una caché tiene el valor nuevo)':'';
+  $('bus').textContent=bus;$('inv').textContent=inv;$('vol').textContent=vol;$('hit').textContent=hit;
+  $('reg').innerHTML=reg.map(r=>'<div>'+r+'</div>').join('');
+  $('out').innerHTML='<span>'+msg+'</span>';
+}
+$('nu').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const c=+b.dataset.c;pinta(b.dataset.a==='L'?lee(c):escribe(c));});
+$('esc').addEventListener('click',()=>{
+  if(paso>=ESC.length){reinicia();}
+  const [c,a]=ESC[paso];paso++;
+  const t=(a==='L'?lee(c):escribe(c));
+  pinta('Paso '+paso+' de '+ESC.length+'. '+t+(paso===ESC.length?' Fin: seis transacciones en el bus y tres volcados a memoria; el paso 2 salió gratis.':''));
+});
+$('rs').addEventListener('click',reinicia);
+reinicia();
+})();
+</script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="04-lab-2"]');
+const $=id=>raiz.querySelector('#m4b-'+id);
+function nf(x){return Number(x).toLocaleString('es-ES');}
+// op: {t:'W'|'R'|'F', a:dirección, v:valor (W), r:registro (R), rel:bool, acq:bool}
+const PROG={
+  sb:{nom:'SB',init:{x:0,y:0},th:[[{t:'W',a:'x',v:1},{t:'R',a:'y',r:'r1'}],[{t:'W',a:'y',v:1},{t:'R',a:'x',r:'r2'}]],malo:o=>o.r1===0&&o.r2===0,txt:'(r1, r2) = (0, 0)'},
+  sbf:{nom:'SB con barrera',init:{x:0,y:0},th:[[{t:'W',a:'x',v:1},{t:'F'},{t:'R',a:'y',r:'r1'}],[{t:'W',a:'y',v:1},{t:'F'},{t:'R',a:'x',r:'r2'}]],malo:o=>o.r1===0&&o.r2===0,txt:'(r1, r2) = (0, 0)'},
+  mp:{nom:'MP',init:{dato:0,listo:0},th:[[{t:'W',a:'dato',v:42},{t:'W',a:'listo',v:1}],[{t:'R',a:'listo',r:'r1'},{t:'R',a:'dato',r:'r2'}]],malo:o=>o.r1===1&&o.r2===0,txt:'listo = 1 pero dato = 0'},
+  mpra:{nom:'MP con release/acquire',init:{dato:0,listo:0},th:[[{t:'W',a:'dato',v:42},{t:'W',a:'listo',v:1,rel:true}],[{t:'R',a:'listo',r:'r1',acq:true},{t:'R',a:'dato',r:'r2'}]],malo:o=>o.r1===1&&o.r2===0,txt:'listo = 1 pero dato = 0'}
+};
+// ¿debe el modelo mantener el orden entre a (anterior) y b (posterior) del mismo hilo?
+function ordena(m,a,b){
+  if(m==='sc')return true;
+  if(a.t==='F'||b.t==='F')return true;
+  if(a.a===b.a)return true;
+  if(m==='tso')return !(a.t==='W'&&b.t==='R');
+  // relajado
+  if(a.acq)return true;
+  if(b.rel)return true;
+  return false;
+}
+function explora(P,m){
+  const ops=[];
+  P.th.forEach((h,i)=>h.forEach((o,k)=>ops.push(Object.assign({th:i,k},o))));
+  const n=ops.length,pred=ops.map(()=>[]);
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(ops[i].th===ops[j].th&&ops[i].k<ops[j].k&&ordena(m,ops[i],ops[j]))pred[j].push(i);
+  const res={};let total=0;
+  const hecho=new Array(n).fill(false);
+  function rec(mem,regs,cuantas){
+    if(cuantas===n){const key=Object.keys(regs).sort().map(k=>regs[k]).join(',');res[key]=(res[key]||0)+1;total++;return;}
+    for(let i=0;i<n;i++){
+      if(hecho[i]||!pred[i].every(p=>hecho[p]))continue;
+      const o=ops[i];hecho[i]=true;
+      if(o.t==='W'){const ant=mem[o.a];mem[o.a]=o.v;rec(mem,regs,cuantas+1);mem[o.a]=ant;}
+      else if(o.t==='R'){const ant=regs[o.r];regs[o.r]=mem[o.a];rec(mem,regs,cuantas+1);if(ant===undefined)delete regs[o.r];else regs[o.r]=ant;}
+      else rec(mem,regs,cuantas+1);
+      hecho[i]=false;
+    }
+  }
+  rec(Object.assign({},P.init),{},0);
+  return {res,total};
+}
+const RNAM={sb:['r1','r2'],sbf:['r1','r2'],mp:['r1 (listo)','r2 (dato)'],mpra:['r1 (listo)','r2 (dato)']};
+function pinta(){
+  const pk=$('prog').value,m=$('mod').value,P=PROG[pk];
+  $('prog-v').innerHTML=P.th.map((h,i)=>'<div class="m4b-h"><h4>Hilo '+(i+1)+'</h4>'+h.map(o=>'<div>'+(o.t==='F'?'barrera completa':o.t==='W'?(o.rel?'store_release ':'')+o.a+' = '+o.v:(o.r+' = '+(o.acq?'load_acquire ':'')+o.a))+'</div>').join('')+'</div>').join('');
+  const {res,total}=explora(P,m);
+  const claves=Object.keys(res).sort();
+  const sc=explora(P,'sc').res;
+  let raros=0;
+  $('res').innerHTML=claves.map(k=>{
+    const v=k.split(',').map(Number);
+    const o={r1:v[0],r2:v[1]};
+    const malo=P.malo(o),noSC=!(k in sc);
+    if(noSC)raros+=res[k];
+    return '<div class="m4b-f'+(noSC?' raro':'')+'"><span>('+v.join(', ')+')</span><span class="bar"><i style="width:'+(100*res[k]/total)+'%"></i></span><b>'+nf(res[k])+' de '+nf(total)+(noSC?' · no existe en SC':'')+'</b></div>';
+  }).join('');
+  const hay=claves.some(k=>!(k in sc));
+  let t='Con '+({sc:'consistencia secuencial',tso:'TSO',arm:'el modelo relajado'})[m]+' el programa «'+P.nom+'» tiene '+nf(total)+' ejecuciones y '+claves.length+' resultados distintos: '+claves.map(k=>'('+k.replace(',',', ')+')').join(', ')+'. ';
+  if(m==='sc')t+='Es la referencia: '+(pk.startsWith('sb')?'el resultado (0, 0) no aparece porque en algún orden global una de las dos escrituras va antes que las dos lecturas.':'si el productor escribe dato antes que listo, ver listo = 1 obliga a ver dato = 42.');
+  else if(hay)t+='Aparece '+P.txt+', que la consistencia secuencial prohíbe ('+nf(raros)+' de las '+nf(total)+' ejecuciones). '+(pk.startsWith('sb')?'La lectura se adelantó a la escritura que estaba en el búfer.':'Sin ordenar la escritura de listo después de la de dato, el consumidor puede ver una sin la otra.');
+  else t+='No aparece '+P.txt+': en este modelo y con este programa el orden que se ve es el mismo que con consistencia secuencial.'+(pk==='sbf'?' La barrera completa lo prohíbe.':'')+(pk==='mpra'?' El release y el acquire bastan.':'');
+  $('out').innerHTML='<span>'+t+'</span>';
+}
+$('prog').addEventListener('change',pinta);$('mod').addEventListener('change',pinta);
+pinta();
+})();
+</script>
+<script>
+(function(){
+const raiz=document.querySelector('[id="04-lab-3"]');
+const $=id=>raiz.querySelector('#m4c-'+id);
+function nf(x,d){return Number(x).toLocaleString('es-ES',{minimumFractionDigits:d||0,maximumFractionDigits:d||0});}
+// medido (ms): relleno 0,8,...,64
+const MED={2:{0:214.0,8:214.8,16:214.8,24:217.7,32:231.0,40:221.4,48:237.7,56:165.9,64:159.2},
+           4:{0:372.2,8:374.5,16:308.9,24:253.7,32:272.6,40:231.5,48:254.4,56:157.7,64:159.8}};
+const UNO=153.2;
+const COL=['--c-enl','--c-red','--c-fis','--c-apl'];
+function pinta(){
+  const h=+$('h').value,p=+$('p').value;
+  $('p-o').textContent=p+' B';
+  const off=[...Array(h).keys()].map(k=>k*(8+p));
+  const lineas=off.map(o=>Math.floor(o/64));
+  const nl=Math.max(...lineas)+1;
+  const compartiendo=off.map((o,k)=>lineas.filter(l=>l===lineas[k]).length);
+  const maxc=Math.max(...compartiendo);
+  const X0=30,W=640;
+  let s='<text x="30" y="20" class="m" style="font-size:12px">memoria desde una dirección alineada a 64 bytes (cada recuadro es una línea de caché)</text>';
+  const nlin=Math.max(nl,Math.ceil((off[h-1]+8)/64),1);
+  const lw=Math.min(300,W/Math.min(nlin,2));
+  const por=Math.max(1,Math.floor(W/lw));
+  for(let l=0;l<nlin;l++){
+    const col=l%por,fila=Math.floor(l/por);
+    const x=X0+col*lw,y=34+fila*88;
+    s+='<rect x="'+x+'" y="'+y+'" width="'+(lw-8)+'" height="56" rx="6" style="fill:var(--card);stroke:var(--line);stroke-width:1.5"/><text x="'+(x+4)+'" y="'+(y-3)+'" class="m" style="font-size:10px">línea '+l+' (bytes '+(64*l)+' a '+(64*l+63)+')</text>';
+    off.forEach((o,k)=>{
+      if(Math.floor(o/64)!==l)return;
+      const cx=x+((o%64)/64)*(lw-8),w=Math.max(8*(lw-8)/64,10);
+      s+='<rect x="'+cx+'" y="'+(y+8)+'" width="'+w+'" height="40" rx="3" style="fill:var('+COL[k]+');opacity:.9"/><text x="'+(cx+w/2)+'" y="'+(y+33)+'" text-anchor="middle" class="cl" style="font-size:11px" font-weight="700">'+k+'</text>';
+    });
+  }
+  // barra de tiempo
+  const t=MED[h][p],maxT=370,by=34+Math.ceil(nlin/por)*88+10;
+  s+='<text x="30" y="'+(by+4)+'" style="font-size:12px" font-weight="700">tiempo medido con '+h+' hilos</text>';
+  s+='<rect x="30" y="'+(by+14)+'" width="'+(640*UNO/maxT)+'" height="14" rx="3" style="fill:var(--muted);opacity:.5"/><text x="'+(30+640*UNO/maxT+6)+'" y="'+(by+26)+'" class="m" style="font-size:11px">un hilo solo: 153 ms (la meta)</text>';
+  s+='<rect x="30" y="'+(by+36)+'" width="'+(640*t/maxT)+'" height="20" rx="3" style="fill:var('+(maxc>1?'--c-apl':'--c-enl')+')"/><text x="'+(30+640*t/maxT+6)+'" y="'+(by+51)+'" style="font-size:12px" font-weight="700">'+nf(t,1)+' ms</text>';
+  $('svg').setAttribute('viewBox','0 0 700 '+(by+70));
+  $('svg').innerHTML=s;
+  const sinfalsa=MED[h][64];
+  let m;
+  if(maxc>1)m='Con '+p+' bytes de relleno, '+(maxc===h?'los '+h+' contadores':maxc+' contadores')+' comparten la línea '+lineas[off.findIndex((o,k)=>compartiendo[k]===maxc)]+': cada escritura de un núcleo invalida la copia de los otros y la línea viaja entre cachés sin que compartan un solo dato. Tiempo medido: '+nf(t,1)+' ms, '+nf(t/UNO,2)+' veces lo que tarda un hilo solo con la misma cuenta por hilo; la aceleración real es '+nf(h*UNO/t,2)+' en vez de '+h+'.';
+  else m='Con '+p+' bytes de relleno cada contador está en su propia línea: no hay tráfico de coherencia entre núcleos. Tiempo medido: '+nf(t,1)+' ms, '+nf(t/UNO,2)+' veces el de un hilo solo ('+nf(h*UNO/t,2)+' de aceleración sobre '+h+' posibles). Con '+(p===56?'56':'este relleno')+' bytes ya basta: el segundo contador cae en la línea siguiente.';
+  $('out').innerHTML='<span>'+m+'</span>';
+}
+$('h').addEventListener('change',pinta);$('p').addEventListener('input',pinta);
+pinta();
+})();
+</script>
+</body>
+</html>

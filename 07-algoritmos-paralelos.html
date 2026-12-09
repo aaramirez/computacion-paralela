@@ -1,0 +1,2186 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Algoritmos paralelos · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="algoritmos-paralelos">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 07 DE 12</span><h1>Patrones y algoritmos paralelos</h1><p class="lede">Hasta ahora el curso repartió bucles entre hilos. Este capítulo cambia la pregunta: qué algoritmos se dejan repartir. Casi todo el cálculo paralelo de datos se arma con cuatro patrones, el mapa, la reducción, el prefijo (scan) y la plantilla (stencil), y con ellos se compacta, se ordena y se filtra una foto. Cada uno se mide con el trabajo y la profundidad del capítulo 2, y el criterio final es si gasta más operaciones que la versión secuencial.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>El modelo PRAM y sus variantes</h2><div class="prose"><p>Los capítulos anteriores partieron de un programa que ya existía, el filtro o la multiplicación de matrices, y le fueron quitando tiempo. Aquí se hace al revés: se pregunta qué forma tiene un algoritmo que reparte bien su trabajo. Para razonar sin los detalles de un procesador concreto, la teoría usa una máquina idealizada, la <b>PRAM</b> (<i>Parallel Random Access Machine</i>, máquina paralela de acceso aleatorio), que formalizaron Steven Fortune y James Wyllie en 1978.</p></div><div class="analogia"><b>Imagínalo así</b><p>Una oficina tiene <span class="math">p</span> empleados sentados frente a un pizarrón gigante, dividido en casillas numeradas. Suena un timbre y, en ese paso, cada empleado puede leer una casilla, hacer una cuenta con lo que tiene en la mano y escribir una casilla. Todos terminan a la vez, y suena el siguiente timbre. Nadie camina, nadie espera turno para llegar al pizarrón y nadie tarda más por estar lejos de una casilla. La PRAM es esa oficina.</p></div><div class="prose"><p>La PRAM tiene <span class="math">p</span> procesadores idénticos que avanzan con un mismo reloj y comparten una memoria en la que leer o escribir cualquier celda cuesta un paso. Lo único que cuenta es el número de pasos, y eso la hace útil para comparar algoritmos. Lo que la distingue de una máquina real es todo lo que no cuenta: la latencia de la memoria, la caché, la comunicación y la sincronización.</p><p>Las variantes dicen qué pasa si dos procesadores tocan la misma celda en el mismo paso:</p><ul><li><b>EREW</b> (<i>Exclusive Read, Exclusive Write</i>, lectura y escritura exclusivas): está prohibido. Es el modelo más estricto.</li><li><b>CREW</b> (<i>Concurrent Read, Exclusive Write</i>, lectura concurrente y escritura exclusiva): varios pueden leer la misma celda, pero solo uno puede escribirla.</li><li><b>CRCW</b> (<i>Concurrent Read, Concurrent Write</i>, lectura y escritura concurrentes): varios pueden escribir a la vez. Hay que decir qué queda en la celda: en la variante <b>común</b> todos deben escribir el mismo valor, en la <b>arbitraria</b> gana uno cualquiera y en la de <b>prioridad</b> gana el procesador de menor número.</li></ul></div><figure class="fig fig-esquema" id="07-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 340" style="min-width:760px" role="img" aria-label="Esquema del modelo PRAM. Cuatro procesadores P1 a P4 comparten una memoria de ocho celdas M[0] a M[7] y avanzan con el mismo reloj; P2 y P3 leen la misma celda M[2]. A la derecha, las tres variantes: EREW, sin accesos compartidos a una celda; CREW, lecturas simultáneas permitidas y una sola escritura; CRCW, escrituras simultáneas con regla común, arbitraria o de prioridad. El máximo de n números cuesta de orden log n pasos en EREW y un paso en CRCW." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a07d1-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">EL MODELO PRAM: P PROCESADORES SOBRE UNA MEMORIA COMPARTIDA</text>
+<rect x="40" y="50" width="80" height="40" rx="8" class="c-tra"/>
+<text x="80" y="75" class="t t-b" text-anchor="middle">P1</text>
+<rect x="135" y="50" width="80" height="40" rx="8" class="c-tra"/>
+<text x="175" y="75" class="t t-b" text-anchor="middle">P2</text>
+<rect x="230" y="50" width="80" height="40" rx="8" class="c-tra"/>
+<text x="270" y="75" class="t t-b" text-anchor="middle">P3</text>
+<rect x="325" y="50" width="80" height="40" rx="8" class="c-tra"/>
+<text x="365" y="75" class="t t-b" text-anchor="middle">P4</text>
+<rect x="30" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="54" y="272" class="t t-s t-mono" text-anchor="middle">M[0]</text>
+<rect x="82" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="106" y="272" class="t t-s t-mono" text-anchor="middle">M[1]</text>
+<rect x="134" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="158" y="272" class="t t-s t-mono" text-anchor="middle">M[2]</text>
+<rect x="186" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="210" y="272" class="t t-s t-mono" text-anchor="middle">M[3]</text>
+<rect x="238" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="262" y="272" class="t t-s t-mono" text-anchor="middle">M[4]</text>
+<rect x="290" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="314" y="272" class="t t-s t-mono" text-anchor="middle">M[5]</text>
+<rect x="342" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="366" y="272" class="t t-s t-mono" text-anchor="middle">M[6]</text>
+<rect x="394" y="250" width="48" height="34" rx="4" class="c-fis"/>
+<text x="418" y="272" class="t t-s t-mono" text-anchor="middle">M[7]</text>
+<text x="238" y="306" class="t t-s t-m" text-anchor="middle">memoria compartida: cada acceso cuesta 1 paso;</text>
+<text x="238" y="322" class="t t-s t-m" text-anchor="middle">todos los procesadores avanzan con el mismo reloj</text>
+<path d="M80 92L51 248" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a07d1-t)"/>
+<path d="M175 92L161 248" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a07d1-t)"/>
+<path d="M270 92L155 248" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a07d1-t)"/>
+<path d="M365 92L317 248" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a07d1-t)"/>
+<text x="372" y="180" class="t t-s t-b" text-anchor="start">P2 y P3 leen</text>
+<text x="372" y="196" class="t t-s t-b" text-anchor="start">la misma celda M[2]</text>
+<rect x="520" y="44" width="330" height="262" rx="8" class="caja"/>
+<text x="685" y="66" class="t t-s t-b" text-anchor="middle">Qué pasa si dos procesadores tocan la misma celda</text>
+<rect x="532" y="82" width="70" height="46" rx="6" class="c-enl"/>
+<text x="567" y="110" class="t t-b t-mono" text-anchor="middle">EREW</text>
+<text x="614" y="102" class="t t-s" text-anchor="start">Nadie comparte: ni lecturas ni</text>
+<text x="614" y="118" class="t t-s" text-anchor="start">escrituras en la misma celda y paso.</text>
+<rect x="532" y="140" width="70" height="46" rx="6" class="c-red"/>
+<text x="567" y="168" class="t t-b t-mono" text-anchor="middle">CREW</text>
+<text x="614" y="160" class="t t-s" text-anchor="start">Varios pueden leer la misma celda;</text>
+<text x="614" y="176" class="t t-s" text-anchor="start">solo uno escribe en ella.</text>
+<rect x="532" y="198" width="70" height="46" rx="6" class="c-apl"/>
+<text x="567" y="226" class="t t-b t-mono" text-anchor="middle">CRCW</text>
+<text x="614" y="218" class="t t-s" text-anchor="start">Varios pueden escribir a la vez:</text>
+<text x="614" y="234" class="t t-s" text-anchor="start">común, arbitraria o de prioridad.</text>
+<text x="685" y="268" class="t t-s t-b" text-anchor="middle">Más permisos, algoritmos más cortos:</text>
+<text x="685" y="286" class="t t-s t-m" text-anchor="middle">el máximo de n números: Θ(log n) en EREW, O(1) en CRCW</text>
+</svg></div><figcaption><b>La PRAM y sus tres variantes.</b> A la izquierda, cuatro procesadores sobre una memoria de ocho celdas; P2 y P3 leen la misma celda, M[2], en el mismo paso, algo que EREW prohíbe y CREW permite. A la derecha, el cuadro de las variantes. Cuantos más permisos, más cortos los algoritmos: el máximo de <span class="math">n</span> números cuesta <span class="math">\Theta(\log n)</span> pasos en EREW y un solo paso en CRCW, a cambio de <span class="math">n^2</span> procesadores.</figcaption></figure><div class="prose"><p>Los permisos tienen un precio en el hardware real: dejar que miles de núcleos escriban la misma dirección a la vez no se puede construir sin serializarlos. Por eso la PRAM no se usa para predecir tiempos, sino como lenguaje: un algoritmo que es corto en la PRAM tiene la <b>estructura</b> correcta, y el <a href="02-leyes-del-rendimiento.html">capítulo 2</a> da la regla para llevarlo a <span class="math">p</span> procesadores reales. Si el algoritmo hace <span class="math">W</span> operaciones en total (el <b>trabajo</b>, <i>work</i>) y tiene una cadena de <span class="math">D</span> pasos que no se puede acortar (la <b>profundidad</b>, <i>span</i> o <i>depth</i>), el teorema de Brent dice que <span class="math">p</span> procesadores lo terminan en <span class="math">T_p \le W/p + D</span>. Todo lo que sigue se mide con esos dos números.</p></div></section>
+<section><h2>Mapa y reducción: árboles de profundidad logarítmica</h2><div class="prose"><p>El patrón más simple es el <b>mapa</b> (<i>map</i>): aplicar la misma función a cada elemento de un arreglo, sin que unos dependan de otros. Su trabajo es <span class="math">n</span> y su profundidad, 1: con <span class="math">n</span> procesadores sería un solo paso. El filtro del curso es un mapa sobre los 2.073.600 píxeles de la foto, y el <code>#pragma omp parallel for</code> del <a href="05-hilos-y-openmp.html">capítulo 5</a> es la manera de escribirlo con hilos. Los mapas son el mejor caso: no hay nada que coordinar. (Que cada píxel lea a sus vecinos no los hace depender entre sí, porque solo se lee la imagen de entrada y se escribe otra.)</p><p>La <b>reducción</b> (<i>reduction</i>) combina todos los elementos con una operación, por ejemplo la suma, el máximo o el «y» lógico. En código secuencial es un bucle con una variable que acumula, y parece imposible de repartir porque cada vuelta usa el resultado de la anterior. El truco es que la suma es <b>asociativa</b>: <span class="math">(a+b)+c = a+(b+c)</span>. Eso permite sumar los elementos de a pares, luego los resultados de a pares, y así hasta quedar con uno: un árbol.</p></div><figure class="fig fig-esquema" id="07-diagrama-2"><div class="lienzo"><svg viewBox="0 0 940 410" style="min-width:760px" role="img" aria-label="Árbol de reducción sobre el arreglo de 16 números 3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6. En el paso 1 se hacen 8 sumas de pares a la vez, en el paso 2 cuatro, en el 3 dos y en el 4 una: la raíz vale 53. En total 15 sumas, igual que el bucle secuencial, pero en solo 4 pasos." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">REDUCCIÓN EN ÁRBOL: 16 NÚMEROS, TRABAJO 15, PROFUNDIDAD 4</text>
+<path d="M62.0 340L84.0 296" class="ln" />
+<path d="M106.0 340L84.0 296" class="ln" />
+<path d="M150.0 340L172.0 296" class="ln" />
+<path d="M194.0 340L172.0 296" class="ln" />
+<path d="M238.0 340L260.0 296" class="ln" />
+<path d="M282.0 340L260.0 296" class="ln" />
+<path d="M326.0 340L348.0 296" class="ln" />
+<path d="M370.0 340L348.0 296" class="ln" />
+<path d="M414.0 340L436.0 296" class="ln" />
+<path d="M458.0 340L436.0 296" class="ln" />
+<path d="M502.0 340L524.0 296" class="ln" />
+<path d="M546.0 340L524.0 296" class="ln" />
+<path d="M590.0 340L612.0 296" class="ln" />
+<path d="M634.0 340L612.0 296" class="ln" />
+<path d="M678.0 340L700.0 296" class="ln" />
+<path d="M722.0 340L700.0 296" class="ln" />
+<path d="M84.0 270L128.0 226" class="ln" />
+<path d="M172.0 270L128.0 226" class="ln" />
+<path d="M260.0 270L304.0 226" class="ln" />
+<path d="M348.0 270L304.0 226" class="ln" />
+<path d="M436.0 270L480.0 226" class="ln" />
+<path d="M524.0 270L480.0 226" class="ln" />
+<path d="M612.0 270L656.0 226" class="ln" />
+<path d="M700.0 270L656.0 226" class="ln" />
+<path d="M128.0 200L216.0 156" class="ln" />
+<path d="M304.0 200L216.0 156" class="ln" />
+<path d="M480.0 200L568.0 156" class="ln" />
+<path d="M656.0 200L568.0 156" class="ln" />
+<path d="M216.0 130L392.0 88" class="ln" />
+<path d="M568.0 130L392.0 88" class="ln" />
+<rect x="44.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="62.0" y="358" class="t t-b" text-anchor="middle">3</text>
+<rect x="88.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="106.0" y="358" class="t t-b" text-anchor="middle">1</text>
+<rect x="132.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="150.0" y="358" class="t t-b" text-anchor="middle">7</text>
+<rect x="176.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="194.0" y="358" class="t t-b" text-anchor="middle">0</text>
+<rect x="220.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="238.0" y="358" class="t t-b" text-anchor="middle">4</text>
+<rect x="264.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="282.0" y="358" class="t t-b" text-anchor="middle">1</text>
+<rect x="308.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="326.0" y="358" class="t t-b" text-anchor="middle">6</text>
+<rect x="352.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="370.0" y="358" class="t t-b" text-anchor="middle">3</text>
+<rect x="396.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="414.0" y="358" class="t t-b" text-anchor="middle">5</text>
+<rect x="440.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="458.0" y="358" class="t t-b" text-anchor="middle">2</text>
+<rect x="484.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="502.0" y="358" class="t t-b" text-anchor="middle">8</text>
+<rect x="528.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="546.0" y="358" class="t t-b" text-anchor="middle">1</text>
+<rect x="572.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="590.0" y="358" class="t t-b" text-anchor="middle">0</text>
+<rect x="616.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="634.0" y="358" class="t t-b" text-anchor="middle">4</text>
+<rect x="660.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="678.0" y="358" class="t t-b" text-anchor="middle">2</text>
+<rect x="704.0" y="340" width="36" height="26" rx="5" class="c-red"/>
+<text x="722.0" y="358" class="t t-b" text-anchor="middle">6</text>
+<rect x="66.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="84.0" y="288" class="t t-b" text-anchor="middle">4</text>
+<rect x="154.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="172.0" y="288" class="t t-b" text-anchor="middle">7</text>
+<rect x="242.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="260.0" y="288" class="t t-b" text-anchor="middle">5</text>
+<rect x="330.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="348.0" y="288" class="t t-b" text-anchor="middle">9</text>
+<rect x="418.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="436.0" y="288" class="t t-b" text-anchor="middle">7</text>
+<rect x="506.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="524.0" y="288" class="t t-b" text-anchor="middle">9</text>
+<rect x="594.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="612.0" y="288" class="t t-b" text-anchor="middle">4</text>
+<rect x="682.0" y="270" width="36" height="26" rx="5" class="c-tra"/>
+<text x="700.0" y="288" class="t t-b" text-anchor="middle">8</text>
+<rect x="110.0" y="200" width="36" height="26" rx="5" class="c-tra"/>
+<text x="128.0" y="218" class="t t-b" text-anchor="middle">11</text>
+<rect x="286.0" y="200" width="36" height="26" rx="5" class="c-tra"/>
+<text x="304.0" y="218" class="t t-b" text-anchor="middle">14</text>
+<rect x="462.0" y="200" width="36" height="26" rx="5" class="c-tra"/>
+<text x="480.0" y="218" class="t t-b" text-anchor="middle">16</text>
+<rect x="638.0" y="200" width="36" height="26" rx="5" class="c-tra"/>
+<text x="656.0" y="218" class="t t-b" text-anchor="middle">12</text>
+<rect x="198.0" y="130" width="36" height="26" rx="5" class="c-tra"/>
+<text x="216.0" y="148" class="t t-b" text-anchor="middle">25</text>
+<rect x="550.0" y="130" width="36" height="26" rx="5" class="c-tra"/>
+<text x="568.0" y="148" class="t t-b" text-anchor="middle">28</text>
+<rect x="374.0" y="62" width="36" height="26" rx="5" class="c-apl"/>
+<text x="392.0" y="80" class="t t-b" text-anchor="middle">53</text>
+<text x="770" y="358" class="t t-s t-m" text-anchor="start">16 valores</text>
+<text x="770" y="288" class="t t-s t-m" text-anchor="start">paso 1: 8 sumas a la vez</text>
+<text x="770" y="218" class="t t-s t-m" text-anchor="start">paso 2: 4 sumas</text>
+<text x="770" y="148" class="t t-s t-m" text-anchor="start">paso 3: 2 sumas</text>
+<text x="770" y="80" class="t t-s t-m" text-anchor="start">paso 4: 1 suma</text>
+<text x="20" y="392" class="t t-s" text-anchor="start">Trabajo: 8 + 4 + 2 + 1 = 15 sumas, las mismas que el bucle secuencial. Profundidad: 4 pasos, log2 16.</text>
+</svg></div><figcaption><b>Reducción en árbol de 16 números.</b> Abajo, el arreglo del capítulo: 3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6. En el paso 1 se hacen 8 sumas de pares a la vez; en el 2, cuatro; en el 3, dos; en el 4, una. La raíz vale 53. El trabajo es <span class="math">8+4+2+1 = 15</span> sumas, igual que el bucle, pero la profundidad es solo 4, es decir <span class="math">\log_2 16</span>.</figcaption></figure><div class="prose"><p>Con <span class="math">n</span> elementos el árbol tiene <span class="math">\log_2 n</span> niveles y <span class="math">n - 1</span> sumas: <b>no gasta más operaciones que el bucle secuencial</b> y su profundidad es logarítmica. Para sumar 1.024 números, el trabajo es 1.023 y la profundidad 10: un paralelismo disponible de <span class="math">1.023/10 = 102{,}3</span>, el mismo ejemplo del capítulo 2.</p><p>Con <span class="math">p</span> procesadores, un nivel de <span class="math">m</span> sumas tarda <span class="math">\lceil m/p \rceil</span> pasos. Con <span class="math">p = 4</span> y 1.024 números, los niveles son 512, 256, 128, 64, 32, 16, 8, 4, 2 y 1 sumas, que toman 128, 64, 32, 16, 8, 4, 2, 1, 1 y 1 pasos: 257 en total, bajo la cota de Brent de <span class="math">1.023/4 + 10 = 265{,}75</span>. El laboratorio hace esta cuenta con los números que elijas.</p></div><div class="lab" id="07-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Reducción en árbol: mueve el número de elementos y de procesadores, y cuenta los pasos</h3></div><p class="hint">Cada bloque de la barra es un nivel del árbol: su ancho es lo que tarda con los procesadores elegidos y su altura, la fracción de procesadores ocupados. Empieza con 16 elementos y 4 procesadores (5 pasos, bajo los 7,75 de Brent). Sube los elementos a 1.024: casi todo el tiempo sale de los primeros niveles. Después sube los procesadores hasta que sobren y mira que el tiempo se queda en la profundidad, <span class="math">\log_2 n</span>.</p><style>
+[id="07-lab-1"] .c07a-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="07-lab-1"] .c07a-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="07-lab-1"] .c07a-svg .m{fill:var(--muted)}
+</style>
+<div class="ctls">
+  <label class="ctl">Elementos (potencias de 2) <output id="c07a-n-o">16</output><input id="c07a-n" type="range" min="1" max="20" step="1" value="4"></label>
+  <label class="ctl">Procesadores <output id="c07a-p-o">4</output><input id="c07a-p" type="range" min="0" max="10" step="1" value="2"></label>
+</div>
+<svg class="c07a-svg" id="c07a-svg" viewBox="0 0 640 230" role="img" aria-label="Para cada nivel del árbol de reducción, un bloque cuyo ancho son los pasos que tarda con los procesadores elegidos y cuya altura es la fracción de procesadores ocupados"></svg>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>nivel del árbol (ancho: pasos; alto: procesadores ocupados)</span><span><i style="background:var(--line)"></i>procesadores ociosos</span></div>
+<div class="readout texto" id="c07a-out" aria-live="polite"></div></div><div class="prose"><p>En un procesador real no se arma el árbol entero con una suma por hilo. Cada hilo suma primero su bloque de elementos, en orden, sin comunicarse, y solo las <span class="math">p</span> sumas parciales se combinan en un árbol pequeño. Es lo que hace <code>reduction</code> en OpenMP:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">double suma = 0;</span>
+<span class="ln">#pragma omp parallel for reduction(+:suma)</span>
+<span class="ln">for (int i = 0; i &lt; n; i++) suma += x[i];</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Cada hilo tiene una copia privada de <code>suma</code>, y al final OpenMP las combina. El tiempo es del orden de <span class="math">n/p + \log p</span>: el término <span class="math">n/p</span> es lo que importa.</p><p>Hay una trampa. La suma de números en punto flotante <b>no es asociativa</b>: redondea en cada paso, y agrupar distinto da resultados distintos. Con <code>float</code> de 32 bits, <span class="math">(10^8 + 1) - 10^8</span> da 0, porque 1 se pierde al sumarlo a un número tan grande, mientras que <span class="math">(10^8 - 10^8) + 1</span> da 1. Una reducción en árbol suma en otro orden que un bucle, y con otro número de hilos, en otro orden más: el resultado puede cambiar en los últimos dígitos de una corrida a otra. No es un error del programa, pero hay que saberlo antes de comparar dos resultados con <code>==</code>.</p></div></section>
+<section><h2>Suma de prefijos (<i>scan</i>) de Hillis-Steele y de Blelloch</h2><div class="prose"><p>La <b>suma de prefijos</b> (<i>prefix sum</i> o <i>scan</i>) toma un arreglo y devuelve, en cada posición, la suma de todo lo anterior. Hay dos versiones: la <b>inclusiva</b> (<i>inclusive</i>), que incluye el elemento de la posición, y la <b>exclusiva</b> (<i>exclusive</i>), que no. Con el arreglo del capítulo:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">Posición     0   1   2   3   4   5   6   7   8   9  10  11  12  13  14  15</span>
+<span class="ln">Entrada      3   1   7   0   4   1   6   3   5   2   8   1   0   4   2   6</span>
+<span class="ln">Exclusivo    0   3   4  11  11  15  16  22  25  30  32  40  41  41  45  47</span>
+<span class="ln">Inclusivo    3   4  11  11  15  16  22  25  30  32  40  41  41  45  47  53</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El bucle secuencial es una línea, <code>y[i] = y[i-1] + x[i]</code>, y cada vuelta depende de la anterior. Parece el ejemplo de cálculo que no se puede paralelizar. En 1986, W. Daniel Hillis y Guy Steele mostraron que sí, y Guy Blelloch, en 1990, hizo del <i>scan</i> una primitiva de la programación paralela. Hay dos algoritmos clásicos, y la diferencia entre ellos es el centro del capítulo.</p><p><b>Hillis-Steele.</b> En cada paso, cada elemento suma el que está <span class="math">d</span> lugares atrás, con <span class="math">d = 1, 2, 4, 8, \dots</span> Después del paso <span class="math">d</span>, cada posición tiene la suma de los <span class="math">2d</span> elementos que terminan en ella. Con 16 elementos bastan 4 pasos. Es un algoritmo muy regular, pero en cada paso casi todos los elementos trabajan: las sumas son <span class="math">15 + 14 + 12 + 8 = 49</span>.</p></div><figure class="fig fig-esquema" id="07-diagrama-3"><div class="lienzo"><svg viewBox="0 0 820 400" style="min-width:780px" role="img" aria-label="Scan inclusivo de Hillis-Steele sobre 16 números en 4 pasos. En cada paso, cada elemento a partir del lugar d suma el elemento que está d lugares atrás, con d igual a 1, 2, 4 y 8. Las sumas por paso son 15, 14, 12 y 8, en total 49. Las filas muestran todos los valores; la última es 3, 4, 11, 11, 15, 16, 22, 25, 30, 32, 40, 41, 41, 45, 47, 53." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">SCAN DE HILLIS-STEELE: 4 PASOS, 49 SUMAS</text>
+<text x="20" y="65" class="t t-s t-b" text-anchor="start">entrada</text>
+<text x="20" y="127" class="t t-s t-b" text-anchor="start">paso 1  (d = 1)</text>
+<text x="20" y="142" class="t t-s t-m" text-anchor="start">15 sumas</text>
+<text x="20" y="189" class="t t-s t-b" text-anchor="start">paso 2  (d = 2)</text>
+<text x="20" y="204" class="t t-s t-m" text-anchor="start">14 sumas</text>
+<text x="20" y="251" class="t t-s t-b" text-anchor="start">paso 3  (d = 4)</text>
+<text x="20" y="266" class="t t-s t-m" text-anchor="start">12 sumas</text>
+<text x="20" y="313" class="t t-s t-b" text-anchor="start">paso 4  (d = 8)</text>
+<text x="20" y="328" class="t t-s t-m" text-anchor="start">8 sumas</text>
+<path d="M170.0 72L210.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M210.0 72L250.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M250.0 72L290.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M290.0 72L330.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M330.0 72L370.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M370.0 72L410.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M410.0 72L450.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M450.0 72L490.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M490.0 72L530.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M530.0 72L570.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M570.0 72L610.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M610.0 72L650.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M650.0 72L690.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M690.0 72L730.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M730.0 72L770.0 106" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M170.0 134L250.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M210.0 134L290.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M250.0 134L330.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M290.0 134L370.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M330.0 134L410.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M370.0 134L450.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M410.0 134L490.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M450.0 134L530.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M490.0 134L570.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M530.0 134L610.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M570.0 134L650.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M610.0 134L690.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M650.0 134L730.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M690.0 134L770.0 168" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M170.0 196L330.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M210.0 196L370.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M250.0 196L410.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M290.0 196L450.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M330.0 196L490.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M370.0 196L530.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M410.0 196L570.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M450.0 196L610.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M490.0 196L650.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M530.0 196L690.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M570.0 196L730.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M610.0 196L770.0 230" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M170.0 258L490.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M210.0 258L530.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M250.0 258L570.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M290.0 258L610.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M330.0 258L650.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M370.0 258L690.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M410.0 258L730.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<path d="M450.0 258L770.0 292" class="ln s-tra" style="stroke-width:1;opacity:.55"/>
+<rect x="152" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="170.0" y="63" class="t" text-anchor="middle">3</text>
+<rect x="192" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="210.0" y="63" class="t" text-anchor="middle">1</text>
+<rect x="232" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="250.0" y="63" class="t" text-anchor="middle">7</text>
+<rect x="272" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="290.0" y="63" class="t" text-anchor="middle">0</text>
+<rect x="312" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="330.0" y="63" class="t" text-anchor="middle">4</text>
+<rect x="352" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="370.0" y="63" class="t" text-anchor="middle">1</text>
+<rect x="392" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="410.0" y="63" class="t" text-anchor="middle">6</text>
+<rect x="432" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="450.0" y="63" class="t" text-anchor="middle">3</text>
+<rect x="472" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="490.0" y="63" class="t" text-anchor="middle">5</text>
+<rect x="512" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="530.0" y="63" class="t" text-anchor="middle">2</text>
+<rect x="552" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="570.0" y="63" class="t" text-anchor="middle">8</text>
+<rect x="592" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="610.0" y="63" class="t" text-anchor="middle">1</text>
+<rect x="632" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="650.0" y="63" class="t" text-anchor="middle">0</text>
+<rect x="672" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="690.0" y="63" class="t" text-anchor="middle">4</text>
+<rect x="712" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="730.0" y="63" class="t" text-anchor="middle">2</text>
+<rect x="752" y="44" width="36" height="28" rx="4" class="caja"/>
+<text x="770.0" y="63" class="t" text-anchor="middle">6</text>
+<rect x="152" y="106" width="36" height="28" rx="4" class="caja"/>
+<text x="170.0" y="125" class="t" text-anchor="middle">3</text>
+<rect x="192" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="210.0" y="125" class="t t-b" text-anchor="middle">4</text>
+<rect x="232" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="250.0" y="125" class="t t-b" text-anchor="middle">8</text>
+<rect x="272" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="290.0" y="125" class="t t-b" text-anchor="middle">7</text>
+<rect x="312" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="330.0" y="125" class="t t-b" text-anchor="middle">4</text>
+<rect x="352" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="370.0" y="125" class="t t-b" text-anchor="middle">5</text>
+<rect x="392" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="410.0" y="125" class="t t-b" text-anchor="middle">7</text>
+<rect x="432" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="450.0" y="125" class="t t-b" text-anchor="middle">9</text>
+<rect x="472" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="490.0" y="125" class="t t-b" text-anchor="middle">8</text>
+<rect x="512" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="530.0" y="125" class="t t-b" text-anchor="middle">7</text>
+<rect x="552" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="570.0" y="125" class="t t-b" text-anchor="middle">10</text>
+<rect x="592" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="610.0" y="125" class="t t-b" text-anchor="middle">9</text>
+<rect x="632" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="650.0" y="125" class="t t-b" text-anchor="middle">1</text>
+<rect x="672" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="690.0" y="125" class="t t-b" text-anchor="middle">4</text>
+<rect x="712" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="730.0" y="125" class="t t-b" text-anchor="middle">6</text>
+<rect x="752" y="106" width="36" height="28" rx="4" class="c-tra"/>
+<text x="770.0" y="125" class="t t-b" text-anchor="middle">8</text>
+<rect x="152" y="168" width="36" height="28" rx="4" class="caja"/>
+<text x="170.0" y="187" class="t" text-anchor="middle">3</text>
+<rect x="192" y="168" width="36" height="28" rx="4" class="caja"/>
+<text x="210.0" y="187" class="t" text-anchor="middle">4</text>
+<rect x="232" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="250.0" y="187" class="t t-b" text-anchor="middle">11</text>
+<rect x="272" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="290.0" y="187" class="t t-b" text-anchor="middle">11</text>
+<rect x="312" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="330.0" y="187" class="t t-b" text-anchor="middle">12</text>
+<rect x="352" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="370.0" y="187" class="t t-b" text-anchor="middle">12</text>
+<rect x="392" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="410.0" y="187" class="t t-b" text-anchor="middle">11</text>
+<rect x="432" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="450.0" y="187" class="t t-b" text-anchor="middle">14</text>
+<rect x="472" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="490.0" y="187" class="t t-b" text-anchor="middle">15</text>
+<rect x="512" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="530.0" y="187" class="t t-b" text-anchor="middle">16</text>
+<rect x="552" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="570.0" y="187" class="t t-b" text-anchor="middle">18</text>
+<rect x="592" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="610.0" y="187" class="t t-b" text-anchor="middle">16</text>
+<rect x="632" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="650.0" y="187" class="t t-b" text-anchor="middle">11</text>
+<rect x="672" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="690.0" y="187" class="t t-b" text-anchor="middle">13</text>
+<rect x="712" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="730.0" y="187" class="t t-b" text-anchor="middle">7</text>
+<rect x="752" y="168" width="36" height="28" rx="4" class="c-tra"/>
+<text x="770.0" y="187" class="t t-b" text-anchor="middle">12</text>
+<rect x="152" y="230" width="36" height="28" rx="4" class="caja"/>
+<text x="170.0" y="249" class="t" text-anchor="middle">3</text>
+<rect x="192" y="230" width="36" height="28" rx="4" class="caja"/>
+<text x="210.0" y="249" class="t" text-anchor="middle">4</text>
+<rect x="232" y="230" width="36" height="28" rx="4" class="caja"/>
+<text x="250.0" y="249" class="t" text-anchor="middle">11</text>
+<rect x="272" y="230" width="36" height="28" rx="4" class="caja"/>
+<text x="290.0" y="249" class="t" text-anchor="middle">11</text>
+<rect x="312" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="330.0" y="249" class="t t-b" text-anchor="middle">15</text>
+<rect x="352" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="370.0" y="249" class="t t-b" text-anchor="middle">16</text>
+<rect x="392" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="410.0" y="249" class="t t-b" text-anchor="middle">22</text>
+<rect x="432" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="450.0" y="249" class="t t-b" text-anchor="middle">25</text>
+<rect x="472" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="490.0" y="249" class="t t-b" text-anchor="middle">27</text>
+<rect x="512" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="530.0" y="249" class="t t-b" text-anchor="middle">28</text>
+<rect x="552" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="570.0" y="249" class="t t-b" text-anchor="middle">29</text>
+<rect x="592" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="610.0" y="249" class="t t-b" text-anchor="middle">30</text>
+<rect x="632" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="650.0" y="249" class="t t-b" text-anchor="middle">26</text>
+<rect x="672" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="690.0" y="249" class="t t-b" text-anchor="middle">29</text>
+<rect x="712" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="730.0" y="249" class="t t-b" text-anchor="middle">25</text>
+<rect x="752" y="230" width="36" height="28" rx="4" class="c-tra"/>
+<text x="770.0" y="249" class="t t-b" text-anchor="middle">28</text>
+<rect x="152" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="170.0" y="311" class="t" text-anchor="middle">3</text>
+<rect x="192" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="210.0" y="311" class="t" text-anchor="middle">4</text>
+<rect x="232" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="250.0" y="311" class="t" text-anchor="middle">11</text>
+<rect x="272" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="290.0" y="311" class="t" text-anchor="middle">11</text>
+<rect x="312" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="330.0" y="311" class="t" text-anchor="middle">15</text>
+<rect x="352" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="370.0" y="311" class="t" text-anchor="middle">16</text>
+<rect x="392" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="410.0" y="311" class="t" text-anchor="middle">22</text>
+<rect x="432" y="292" width="36" height="28" rx="4" class="caja"/>
+<text x="450.0" y="311" class="t" text-anchor="middle">25</text>
+<rect x="472" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="490.0" y="311" class="t t-b" text-anchor="middle">30</text>
+<rect x="512" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="530.0" y="311" class="t t-b" text-anchor="middle">32</text>
+<rect x="552" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="570.0" y="311" class="t t-b" text-anchor="middle">40</text>
+<rect x="592" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="610.0" y="311" class="t t-b" text-anchor="middle">41</text>
+<rect x="632" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="650.0" y="311" class="t t-b" text-anchor="middle">41</text>
+<rect x="672" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="690.0" y="311" class="t t-b" text-anchor="middle">45</text>
+<rect x="712" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="730.0" y="311" class="t t-b" text-anchor="middle">47</text>
+<rect x="752" y="292" width="36" height="28" rx="4" class="c-tra"/>
+<text x="770.0" y="311" class="t t-b" text-anchor="middle">53</text>
+<text x="150" y="336" class="t t-s t-m" text-anchor="start">Violeta: casillas que cambian en el paso. Cada una suma la de d lugares atrás; las primeras d ya tienen su total.</text>
+<text x="150" y="354" class="t t-s t-m" text-anchor="start">La última fila es el scan inclusivo; su último valor, 53, es la suma de todo.</text>
+</svg></div><figcaption><b>Scan inclusivo de Hillis-Steele sobre 16 números.</b> Cada fila es el arreglo después de un paso, y las líneas muestran de dónde viene cada suma. En el paso 1 (<span class="math">d = 1</span>) cada elemento suma su vecino de la izquierda: 15 sumas. En el 2 (<span class="math">d = 2</span>), 14; en el 3 (<span class="math">d = 4</span>), 12; en el 4 (<span class="math">d = 8</span>), 8. En total son 49 sumas en 4 pasos. La última fila es el resultado, que termina en 53.</figcaption></figure><div class="prose"><p>Con <span class="math">n</span> elementos son <span class="math">\log_2 n</span> pasos y <span class="math">n \log_2 n - (n - 1)</span> sumas. Es decir, <b>más trabajo que el bucle secuencial</b> (que hace <span class="math">n - 1</span>) por un factor de casi <span class="math">\log_2 n</span>.</p><p><b>Blelloch.</b> Hace dos recorridos de un árbol. En la <b>subida</b> (<i>up-sweep</i>) es una reducción: cada nodo guarda la suma de su subárbol, y la raíz, el total. Luego la raíz se reemplaza por 0 y empieza la <b>bajada</b> (<i>down-sweep</i>): cada nodo le pasa a su hijo izquierdo el valor que recibió, y al derecho le pasa ese valor más lo que tenía el izquierdo. Al llegar abajo, cada posición tiene la suma de todo lo anterior: el <i>scan</i> exclusivo.</p></div><figure class="fig fig-esquema" id="07-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 464" style="min-width:780px" role="img" aria-label="Scan exclusivo de Blelloch sobre 16 números. Fase de subida en 4 pasos: es un árbol de reducción que deja en cada nodo la suma de su subárbol, con 8, 4, 2 y 1 sumas. Después la raíz se pone en cero. Fase de bajada en 4 pasos con 1, 2, 4 y 8 intercambios y sumas: cada hijo izquierdo recibe el valor del padre y cada hijo derecho recibe padre más hijo izquierdo. En total 30 sumas en 8 pasos. Resultado: 0, 3, 4, 11, 11, 15, 16, 22, 25, 30, 32, 40, 41, 41, 45, 47." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">SCAN DE BLELLOCH: SUBIDA, RAÍZ A CERO Y BAJADA (8 PASOS, 30 SUMAS)</text>
+<text x="20" y="58" class="t t-s t-b" text-anchor="start">entrada</text>
+<rect x="197" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="58" class="t" text-anchor="middle">3</text>
+<rect x="237" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="58" class="t" text-anchor="middle">1</text>
+<rect x="277" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="58" class="t" text-anchor="middle">7</text>
+<rect x="317" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="335.0" y="58" class="t" text-anchor="middle">0</text>
+<rect x="357" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="58" class="t" text-anchor="middle">4</text>
+<rect x="397" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="58" class="t" text-anchor="middle">1</text>
+<rect x="437" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="58" class="t" text-anchor="middle">6</text>
+<rect x="477" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="495.0" y="58" class="t" text-anchor="middle">3</text>
+<rect x="517" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="58" class="t" text-anchor="middle">5</text>
+<rect x="557" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="58" class="t" text-anchor="middle">2</text>
+<rect x="597" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="58" class="t" text-anchor="middle">8</text>
+<rect x="637" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="655.0" y="58" class="t" text-anchor="middle">1</text>
+<rect x="677" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="58" class="t" text-anchor="middle">0</text>
+<rect x="717" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="58" class="t" text-anchor="middle">4</text>
+<rect x="757" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="58" class="t" text-anchor="middle">2</text>
+<rect x="797" y="40" width="36" height="26" rx="4" class="caja"/>
+<text x="815.0" y="58" class="t" text-anchor="middle">6</text>
+<text x="20" y="96" class="t t-s t-b" text-anchor="start">subida d = 1</text>
+<text x="120" y="96" class="t t-s t-m" text-anchor="start">8 sumas</text>
+<rect x="197" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="96" class="t" text-anchor="middle">3</text>
+<rect x="237" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="255.0" y="96" class="t t-b" text-anchor="middle">4</text>
+<rect x="277" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="96" class="t" text-anchor="middle">7</text>
+<rect x="317" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="335.0" y="96" class="t t-b" text-anchor="middle">7</text>
+<rect x="357" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="96" class="t" text-anchor="middle">4</text>
+<rect x="397" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="415.0" y="96" class="t t-b" text-anchor="middle">5</text>
+<rect x="437" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="96" class="t" text-anchor="middle">6</text>
+<rect x="477" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="495.0" y="96" class="t t-b" text-anchor="middle">9</text>
+<rect x="517" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="96" class="t" text-anchor="middle">5</text>
+<rect x="557" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="575.0" y="96" class="t t-b" text-anchor="middle">7</text>
+<rect x="597" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="96" class="t" text-anchor="middle">8</text>
+<rect x="637" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="655.0" y="96" class="t t-b" text-anchor="middle">9</text>
+<rect x="677" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="96" class="t" text-anchor="middle">0</text>
+<rect x="717" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="735.0" y="96" class="t t-b" text-anchor="middle">4</text>
+<rect x="757" y="78" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="96" class="t" text-anchor="middle">2</text>
+<rect x="797" y="78" width="36" height="26" rx="4" class="c-tra"/>
+<text x="815.0" y="96" class="t t-b" text-anchor="middle">8</text>
+<text x="20" y="134" class="t t-s t-b" text-anchor="start">subida d = 2</text>
+<text x="120" y="134" class="t t-s t-m" text-anchor="start">4 sumas</text>
+<rect x="197" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="134" class="t" text-anchor="middle">3</text>
+<rect x="237" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="134" class="t" text-anchor="middle">4</text>
+<rect x="277" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="134" class="t" text-anchor="middle">7</text>
+<rect x="317" y="116" width="36" height="26" rx="4" class="c-tra"/>
+<text x="335.0" y="134" class="t t-b" text-anchor="middle">11</text>
+<rect x="357" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="134" class="t" text-anchor="middle">4</text>
+<rect x="397" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="134" class="t" text-anchor="middle">5</text>
+<rect x="437" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="134" class="t" text-anchor="middle">6</text>
+<rect x="477" y="116" width="36" height="26" rx="4" class="c-tra"/>
+<text x="495.0" y="134" class="t t-b" text-anchor="middle">14</text>
+<rect x="517" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="134" class="t" text-anchor="middle">5</text>
+<rect x="557" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="134" class="t" text-anchor="middle">7</text>
+<rect x="597" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="134" class="t" text-anchor="middle">8</text>
+<rect x="637" y="116" width="36" height="26" rx="4" class="c-tra"/>
+<text x="655.0" y="134" class="t t-b" text-anchor="middle">16</text>
+<rect x="677" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="134" class="t" text-anchor="middle">0</text>
+<rect x="717" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="134" class="t" text-anchor="middle">4</text>
+<rect x="757" y="116" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="134" class="t" text-anchor="middle">2</text>
+<rect x="797" y="116" width="36" height="26" rx="4" class="c-tra"/>
+<text x="815.0" y="134" class="t t-b" text-anchor="middle">12</text>
+<text x="20" y="172" class="t t-s t-b" text-anchor="start">subida d = 4</text>
+<text x="120" y="172" class="t t-s t-m" text-anchor="start">2 sumas</text>
+<rect x="197" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="172" class="t" text-anchor="middle">3</text>
+<rect x="237" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="172" class="t" text-anchor="middle">4</text>
+<rect x="277" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="172" class="t" text-anchor="middle">7</text>
+<rect x="317" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="335.0" y="172" class="t" text-anchor="middle">11</text>
+<rect x="357" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="172" class="t" text-anchor="middle">4</text>
+<rect x="397" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="172" class="t" text-anchor="middle">5</text>
+<rect x="437" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="172" class="t" text-anchor="middle">6</text>
+<rect x="477" y="154" width="36" height="26" rx="4" class="c-tra"/>
+<text x="495.0" y="172" class="t t-b" text-anchor="middle">25</text>
+<rect x="517" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="172" class="t" text-anchor="middle">5</text>
+<rect x="557" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="172" class="t" text-anchor="middle">7</text>
+<rect x="597" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="172" class="t" text-anchor="middle">8</text>
+<rect x="637" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="655.0" y="172" class="t" text-anchor="middle">16</text>
+<rect x="677" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="172" class="t" text-anchor="middle">0</text>
+<rect x="717" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="172" class="t" text-anchor="middle">4</text>
+<rect x="757" y="154" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="172" class="t" text-anchor="middle">2</text>
+<rect x="797" y="154" width="36" height="26" rx="4" class="c-tra"/>
+<text x="815.0" y="172" class="t t-b" text-anchor="middle">28</text>
+<text x="20" y="210" class="t t-s t-b" text-anchor="start">subida d = 8</text>
+<text x="120" y="210" class="t t-s t-m" text-anchor="start">1 suma</text>
+<rect x="197" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="210" class="t" text-anchor="middle">3</text>
+<rect x="237" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="210" class="t" text-anchor="middle">4</text>
+<rect x="277" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="210" class="t" text-anchor="middle">7</text>
+<rect x="317" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="335.0" y="210" class="t" text-anchor="middle">11</text>
+<rect x="357" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="210" class="t" text-anchor="middle">4</text>
+<rect x="397" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="210" class="t" text-anchor="middle">5</text>
+<rect x="437" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="210" class="t" text-anchor="middle">6</text>
+<rect x="477" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="495.0" y="210" class="t" text-anchor="middle">25</text>
+<rect x="517" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="210" class="t" text-anchor="middle">5</text>
+<rect x="557" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="210" class="t" text-anchor="middle">7</text>
+<rect x="597" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="210" class="t" text-anchor="middle">8</text>
+<rect x="637" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="655.0" y="210" class="t" text-anchor="middle">16</text>
+<rect x="677" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="210" class="t" text-anchor="middle">0</text>
+<rect x="717" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="210" class="t" text-anchor="middle">4</text>
+<rect x="757" y="192" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="210" class="t" text-anchor="middle">2</text>
+<rect x="797" y="192" width="36" height="26" rx="4" class="c-tra"/>
+<text x="815.0" y="210" class="t t-b" text-anchor="middle">53</text>
+<text x="20" y="248" class="t t-s t-b" text-anchor="start">raíz = 0</text>
+<text x="120" y="248" class="t t-s t-m" text-anchor="start">neutro</text>
+<rect x="197" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="248" class="t" text-anchor="middle">3</text>
+<rect x="237" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="248" class="t" text-anchor="middle">4</text>
+<rect x="277" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="248" class="t" text-anchor="middle">7</text>
+<rect x="317" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="335.0" y="248" class="t" text-anchor="middle">11</text>
+<rect x="357" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="248" class="t" text-anchor="middle">4</text>
+<rect x="397" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="248" class="t" text-anchor="middle">5</text>
+<rect x="437" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="248" class="t" text-anchor="middle">6</text>
+<rect x="477" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="495.0" y="248" class="t" text-anchor="middle">25</text>
+<rect x="517" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="248" class="t" text-anchor="middle">5</text>
+<rect x="557" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="248" class="t" text-anchor="middle">7</text>
+<rect x="597" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="248" class="t" text-anchor="middle">8</text>
+<rect x="637" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="655.0" y="248" class="t" text-anchor="middle">16</text>
+<rect x="677" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="248" class="t" text-anchor="middle">0</text>
+<rect x="717" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="248" class="t" text-anchor="middle">4</text>
+<rect x="757" y="230" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="248" class="t" text-anchor="middle">2</text>
+<rect x="797" y="230" width="36" height="26" rx="4" class="c-fis"/>
+<text x="815.0" y="248" class="t t-b" text-anchor="middle">0</text>
+<text x="20" y="294" class="t t-s t-b" text-anchor="start">bajada d = 8</text>
+<text x="120" y="294" class="t t-s t-m" text-anchor="start">1 suma</text>
+<rect x="197" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="294" class="t" text-anchor="middle">3</text>
+<rect x="237" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="294" class="t" text-anchor="middle">4</text>
+<rect x="277" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="294" class="t" text-anchor="middle">7</text>
+<rect x="317" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="335.0" y="294" class="t" text-anchor="middle">11</text>
+<rect x="357" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="294" class="t" text-anchor="middle">4</text>
+<rect x="397" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="294" class="t" text-anchor="middle">5</text>
+<rect x="437" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="294" class="t" text-anchor="middle">6</text>
+<rect x="477" y="276" width="36" height="26" rx="4" class="c-apl"/>
+<text x="495.0" y="294" class="t t-b" text-anchor="middle">0</text>
+<rect x="517" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="294" class="t" text-anchor="middle">5</text>
+<rect x="557" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="294" class="t" text-anchor="middle">7</text>
+<rect x="597" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="294" class="t" text-anchor="middle">8</text>
+<rect x="637" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="655.0" y="294" class="t" text-anchor="middle">16</text>
+<rect x="677" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="294" class="t" text-anchor="middle">0</text>
+<rect x="717" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="294" class="t" text-anchor="middle">4</text>
+<rect x="757" y="276" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="294" class="t" text-anchor="middle">2</text>
+<rect x="797" y="276" width="36" height="26" rx="4" class="c-apl"/>
+<text x="815.0" y="294" class="t t-b" text-anchor="middle">25</text>
+<text x="20" y="332" class="t t-s t-b" text-anchor="start">bajada d = 4</text>
+<text x="120" y="332" class="t t-s t-m" text-anchor="start">2 sumas</text>
+<rect x="197" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="332" class="t" text-anchor="middle">3</text>
+<rect x="237" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="255.0" y="332" class="t" text-anchor="middle">4</text>
+<rect x="277" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="332" class="t" text-anchor="middle">7</text>
+<rect x="317" y="314" width="36" height="26" rx="4" class="c-apl"/>
+<text x="335.0" y="332" class="t t-b" text-anchor="middle">0</text>
+<rect x="357" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="332" class="t" text-anchor="middle">4</text>
+<rect x="397" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="415.0" y="332" class="t" text-anchor="middle">5</text>
+<rect x="437" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="332" class="t" text-anchor="middle">6</text>
+<rect x="477" y="314" width="36" height="26" rx="4" class="c-apl"/>
+<text x="495.0" y="332" class="t t-b" text-anchor="middle">11</text>
+<rect x="517" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="332" class="t" text-anchor="middle">5</text>
+<rect x="557" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="575.0" y="332" class="t" text-anchor="middle">7</text>
+<rect x="597" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="332" class="t" text-anchor="middle">8</text>
+<rect x="637" y="314" width="36" height="26" rx="4" class="c-apl"/>
+<text x="655.0" y="332" class="t t-b" text-anchor="middle">25</text>
+<rect x="677" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="332" class="t" text-anchor="middle">0</text>
+<rect x="717" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="735.0" y="332" class="t" text-anchor="middle">4</text>
+<rect x="757" y="314" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="332" class="t" text-anchor="middle">2</text>
+<rect x="797" y="314" width="36" height="26" rx="4" class="c-apl"/>
+<text x="815.0" y="332" class="t t-b" text-anchor="middle">41</text>
+<text x="20" y="370" class="t t-s t-b" text-anchor="start">bajada d = 2</text>
+<text x="120" y="370" class="t t-s t-m" text-anchor="start">4 sumas</text>
+<rect x="197" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="215.0" y="370" class="t" text-anchor="middle">3</text>
+<rect x="237" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="255.0" y="370" class="t t-b" text-anchor="middle">0</text>
+<rect x="277" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="295.0" y="370" class="t" text-anchor="middle">7</text>
+<rect x="317" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="335.0" y="370" class="t t-b" text-anchor="middle">4</text>
+<rect x="357" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="375.0" y="370" class="t" text-anchor="middle">4</text>
+<rect x="397" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="415.0" y="370" class="t t-b" text-anchor="middle">11</text>
+<rect x="437" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="455.0" y="370" class="t" text-anchor="middle">6</text>
+<rect x="477" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="495.0" y="370" class="t t-b" text-anchor="middle">16</text>
+<rect x="517" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="535.0" y="370" class="t" text-anchor="middle">5</text>
+<rect x="557" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="575.0" y="370" class="t t-b" text-anchor="middle">25</text>
+<rect x="597" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="615.0" y="370" class="t" text-anchor="middle">8</text>
+<rect x="637" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="655.0" y="370" class="t t-b" text-anchor="middle">32</text>
+<rect x="677" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="695.0" y="370" class="t" text-anchor="middle">0</text>
+<rect x="717" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="735.0" y="370" class="t t-b" text-anchor="middle">41</text>
+<rect x="757" y="352" width="36" height="26" rx="4" class="caja"/>
+<text x="775.0" y="370" class="t" text-anchor="middle">2</text>
+<rect x="797" y="352" width="36" height="26" rx="4" class="c-apl"/>
+<text x="815.0" y="370" class="t t-b" text-anchor="middle">45</text>
+<text x="20" y="408" class="t t-s t-b" text-anchor="start">bajada d = 1</text>
+<text x="120" y="408" class="t t-s t-m" text-anchor="start">8 sumas</text>
+<rect x="197" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="215.0" y="408" class="t t-b" text-anchor="middle">0</text>
+<rect x="237" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="255.0" y="408" class="t t-b" text-anchor="middle">3</text>
+<rect x="277" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="295.0" y="408" class="t t-b" text-anchor="middle">4</text>
+<rect x="317" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="335.0" y="408" class="t t-b" text-anchor="middle">11</text>
+<rect x="357" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="375.0" y="408" class="t t-b" text-anchor="middle">11</text>
+<rect x="397" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="415.0" y="408" class="t t-b" text-anchor="middle">15</text>
+<rect x="437" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="455.0" y="408" class="t t-b" text-anchor="middle">16</text>
+<rect x="477" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="495.0" y="408" class="t t-b" text-anchor="middle">22</text>
+<rect x="517" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="535.0" y="408" class="t t-b" text-anchor="middle">25</text>
+<rect x="557" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="575.0" y="408" class="t t-b" text-anchor="middle">30</text>
+<rect x="597" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="615.0" y="408" class="t t-b" text-anchor="middle">32</text>
+<rect x="637" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="655.0" y="408" class="t t-b" text-anchor="middle">40</text>
+<rect x="677" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="695.0" y="408" class="t t-b" text-anchor="middle">41</text>
+<rect x="717" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="735.0" y="408" class="t t-b" text-anchor="middle">41</text>
+<rect x="757" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="775.0" y="408" class="t t-b" text-anchor="middle">45</text>
+<rect x="797" y="390" width="36" height="26" rx="4" class="c-apl"/>
+<text x="815.0" y="408" class="t t-b" text-anchor="middle">47</text>
+<text x="195" y="432" class="t t-s t-m" text-anchor="start">Violeta: sumas de la subida. Naranja: la raíz recibe 0. Rosa: la bajada, donde el hijo izquierdo toma el valor del padre</text>
+<text x="195" y="448" class="t t-s t-m" text-anchor="start">y el derecho, padre más izquierdo. La última fila es el scan exclusivo: 0, 3, 4, 11, 11, 15, 16, 22, 25, 30, 32, 40, 41, 41, 45, 47.</text>
+</svg></div><figcaption><b>Scan exclusivo de Blelloch sobre 16 números.</b> Arriba, la subida en 4 pasos, que es el árbol de reducción del diagrama anterior: 8, 4, 2 y 1 sumas. Después la raíz (53) se reemplaza por 0. Abajo, la bajada en 4 pasos con 1, 2, 4 y 8 sumas. Cada hijo izquierdo toma el valor del padre y cada hijo derecho toma padre más izquierdo. Son 15 sumas de subida y 15 de bajada: 30 en 8 pasos. La última fila es el scan exclusivo.</figcaption></figure><div class="prose"><p>En el <i>scan</i> de Blelloch las sumas son <span class="math">2(n - 1)</span> y los pasos, <span class="math">2 \log_2 n</span>. Con 16 elementos son 30 sumas en 8 pasos: más pasos que Hillis-Steele (4), pero menos sumas (30 contra 49), y el trabajo sigue siendo proporcional a <span class="math">n</span>. El laboratorio muestra los dos algoritmos paso a paso.</p></div><div class="lab" id="07-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3><i>Scan</i> de Blelloch animado: la fase de subida y la de bajada sobre 16 elementos</h3></div><p class="hint">Avanza paso a paso. En la fila de arriba está el arreglo antes del paso y en la de abajo, después; las líneas muestran qué elemento se suma a cuál y las casillas con borde son las que cambiaron. Termina el recorrido de Blelloch y compara el resultado con el <i>scan</i> secuencial; luego cambia a Hillis-Steele y mira cuántas sumas más gasta. Con «Otro arreglo» pruebas que funciona con cualquier dato.</p><style>
+[id="07-lab-2"] .c07b-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="07-lab-2"] .c07b-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="07-lab-2"] .c07b-svg .m{fill:var(--muted)}
+</style>
+<div class="btns" role="group" aria-label="Algoritmo de scan">
+  <button type="button" data-alg="b" aria-pressed="true">Blelloch (exclusivo)</button>
+  <button type="button" data-alg="h" aria-pressed="false">Hillis-Steele (inclusivo)</button>
+</div>
+<div class="btns" role="group" aria-label="Controles de la animación">
+  <button type="button" id="c07b-atras">Paso atrás</button>
+  <button type="button" id="c07b-sig" class="primary">Paso adelante</button>
+  <button type="button" id="c07b-play" aria-pressed="false">Reproducir</button>
+  <button type="button" id="c07b-reset">Reiniciar</button>
+  <button type="button" id="c07b-azar">Otro arreglo</button>
+</div>
+<svg class="c07b-svg" id="c07b-svg" viewBox="0 0 660 250" role="img" aria-label="Arreglo de 16 elementos antes y después de un paso del scan, con flechas que muestran qué elemento se suma a cuál"></svg>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>subida (Blelloch) o paso de Hillis-Steele</span><span><i style="background:var(--c-fis)"></i>raíz en cero</span><span><i style="background:var(--c-apl)"></i>bajada</span></div>
+<div class="readout texto" id="c07b-out" aria-live="polite"></div></div><div class="prose"><p>¿Cuál conviene? Se responde con <span class="math">T_p \le W/p + D</span>. Las tablas usan el arreglo de 16 y uno de <span class="math">2^{20} = 1.048.576</span> elementos, con <span class="math">p = 4</span> procesadores, como en un chip de cuatro núcleos como el del equipo de referencia.</p><p>Con 16 elementos (la cota es <span class="math">W/4 + D</span>; el secuencial no se reparte, así que su tiempo es <span class="math">W</span>):</p><div class="tbl"><table><thead><tr><th>Algoritmo</th><th>Trabajo</th><th>Profundidad</th><th>Cota</th></tr></thead><tbody><tr><td>Secuencial</td><td>15</td><td>15</td><td>15</td></tr><tr><td>Hillis-Steele</td><td>49</td><td>4</td><td>16,25</td></tr><tr><td>Blelloch</td><td>30</td><td>8</td><td>15,5</td></tr></tbody></table></div><p>Con <span class="math">2^{20} = 1.048.576</span> elementos (en millones, M, salvo la profundidad):</p><div class="tbl"><table><thead><tr><th>Algoritmo</th><th>Trabajo</th><th>Profundidad</th><th>Cota</th></tr></thead><tbody><tr><td>Secuencial</td><td>1,05 M</td><td>1,05 M</td><td>1,05 M</td></tr><tr><td>Hillis-Steele</td><td>19,92 M</td><td>20</td><td>4,98 M</td></tr><tr><td>Blelloch</td><td>2,10 M</td><td>40</td><td>0,52 M</td></tr></tbody></table></div><p>Con 16 elementos y 4 procesadores ninguno le gana al bucle de una línea: la cota de Blelloch es 15,5, contra 15. Con un millón de elementos, Blelloch es unas dos veces mejor y Hillis-Steele es casi cinco veces <b>peor</b> que el bucle secuencial, aunque su profundidad sea la mitad. Cuando los procesadores son pocos, el trabajo manda; cuando sobran, manda la profundidad. Con <span class="math">p = n = 1.024</span>, por ejemplo, Hillis-Steele hace <span class="math">1.024 \cdot 10 - 1.023 = 9.217</span> sumas y su cota es <span class="math">9.217/1.024 + 10 = 19</span> pasos, contra 22 de Blelloch. Por eso una <b>GPU</b> (<i>Graphics Processing Unit</i>, unidad de procesamiento gráfico, que el <a href="08-gpu-por-dentro.html">capítulo 8</a> abre por dentro) usa Hillis-Steele dentro de un grupo de 32 hilos, donde hay un hilo por elemento, y algoritmos de tipo Blelloch para los arreglos grandes.</p><p>En una <b>CPU</b> (<i>Central Processing Unit</i>, unidad central de procesamiento) de pocos núcleos no se usa ninguno de los dos tal cual. Se usa un <i>scan</i> por bloques, de tres fases:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">void scan_inclusivo(const long *x, long *y, int n) {</span>
+<span class="ln">    long total[65] = {0};                       // total[t+1]: suma del bloque t</span>
+<span class="ln">    #pragma omp parallel</span>
+<span class="ln">    {</span>
+<span class="ln">        int t = omp_get_thread_num(), p = omp_get_num_threads();   // p &lt;= 64</span>
+<span class="ln">        int ini = (long)n * t / p, fin = (long)n * (t + 1) / p;</span>
+<span class="ln">        long s = 0;</span>
+<span class="ln">        for (int i = ini; i &lt; fin; i++) { s += x[i]; y[i] = s; }   // fase 1: scan local</span>
+<span class="ln">        total[t + 1] = s;</span>
+<span class="ln">        #pragma omp barrier</span>
+<span class="ln">        #pragma omp single</span>
+<span class="ln">        for (int b = 1; b &lt;= p; b++) total[b] += total[b - 1];     // fase 2: scan de p totales</span>
+<span class="ln">        for (int i = ini; i &lt; fin; i++) y[i] += total[t];          // fase 3: sumar el desplazamiento</span>
+<span class="ln">    }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Cada hilo hace un <i>scan</i> secuencial de su bloque, un solo hilo hace el <i>scan</i> de los <span class="math">p</span> totales, y cada hilo suma a su bloque el total de los bloques anteriores. Se recorre cada elemento dos veces, así que el trabajo es <span class="math">2n</span> y la aceleración máxima es <span class="math">p/2</span>: con cuatro núcleos, un poco menos de 2. A cambio, es lo más barato que se puede hacer cuando <span class="math">p</span> es pequeño, y es lo que usan las bibliotecas.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Cuenta las sumas y mide el tiempo de tres <i>scans</i> con NumPy</h3></div><p>Vas a escribir los dos algoritmos del capítulo con NumPy, comprobar que dan el resultado de <code>np.cumsum</code> con el arreglo de 16 y contar sus sumas, y después medir con un millón de elementos. Necesitas Python 3 y menos de 100 MB de memoria. No cambia nada en tu equipo fuera de la carpeta que crees.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>mkdir $HOME\paralela</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd $HOME\paralela</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.venv\Scripts\activate</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>mkdir -p ~/paralela</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd ~/paralela</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>source .venv/bin/activate</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>pip install numpy</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Guarda este programa como <code>scan.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">"""Tres formas de calcular la suma de prefijos (scan) con NumPy y cuántas sumas gasta cada una.</span>
+<span class="ln"></span>
+<span class="ln">Uso: python scan.py</span>
+<span class="ln">"""</span>
+<span class="ln">import time</span>
+<span class="ln">import numpy as np</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">def hillis_steele(a):</span>
+<span class="ln">    """Scan inclusivo: log2(n) pasos, cada uno suma a cada elemento el que está d lugares atrás."""</span>
+<span class="ln">    a = a.copy()</span>
+<span class="ln">    sumas = 0</span>
+<span class="ln">    d = 1</span>
+<span class="ln">    while d &lt; len(a):</span>
+<span class="ln">        a[d:] = a[d:] + a[:-d]      # el lado derecho se evalúa entero antes de escribir: todos a la vez</span>
+<span class="ln">        sumas += len(a) - d</span>
+<span class="ln">        d *= 2</span>
+<span class="ln">    return a, sumas</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">def blelloch(a):</span>
+<span class="ln">    """Scan exclusivo: una fase de subida (árbol de reducción) y una de bajada."""</span>
+<span class="ln">    a = a.copy()</span>
+<span class="ln">    n = len(a)</span>
+<span class="ln">    sumas = 0</span>
+<span class="ln">    d = 1</span>
+<span class="ln">    while d &lt; n:                    # subida: cada nodo guarda la suma de su subárbol</span>
+<span class="ln">        a[2 * d - 1::2 * d] += a[d - 1::2 * d]</span>
+<span class="ln">        sumas += n // (2 * d)</span>
+<span class="ln">        d *= 2</span>
+<span class="ln">    a[n - 1] = 0                    # la raíz recibe el elemento neutro</span>
+<span class="ln">    d = n // 2</span>
+<span class="ln">    while d &gt;= 1:                   # bajada: el hijo izquierdo recibe lo del padre; el derecho, padre + izquierdo</span>
+<span class="ln">        izq = a[d - 1::2 * d].copy()</span>
+<span class="ln">        a[d - 1::2 * d] = a[2 * d - 1::2 * d]</span>
+<span class="ln">        a[2 * d - 1::2 * d] += izq</span>
+<span class="ln">        sumas += n // (2 * d)</span>
+<span class="ln">        d //= 2</span>
+<span class="ln">    return a, sumas</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">def por_bloques(a, p=4):</span>
+<span class="ln">    """Lo que hace una CPU con p núcleos: scan local de cada bloque, scan de los totales y ajuste."""</span>
+<span class="ln">    bloques = np.array_split(a, p)</span>
+<span class="ln">    locales = [np.cumsum(b) for b in bloques]               # fase 1: p scans independientes</span>
+<span class="ln">    totales = np.array([l[-1] for l in locales])</span>
+<span class="ln">    desplazamientos = np.concatenate(([0], np.cumsum(totales)[:-1]))   # fase 2: scan de p números</span>
+<span class="ln">    return np.concatenate([l + o for l, o in zip(locales, desplazamientos)])   # fase 3: sumar el desplazamiento</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">a = np.array([3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6])</span>
+<span class="ln">inclusivo = np.cumsum(a)</span>
+<span class="ln">hs, sumas_hs = hillis_steele(a)</span>
+<span class="ln">bl, sumas_bl = blelloch(a)</span>
+<span class="ln">print("inclusivo :", inclusivo.tolist())</span>
+<span class="ln">print("Hillis-Steele:", hs.tolist(), "iguales:", np.array_equal(hs, inclusivo), "| sumas:", sumas_hs)</span>
+<span class="ln">print("Blelloch      :", bl.tolist(), "iguales:", np.array_equal(bl, inclusivo - a), "| sumas:", sumas_bl)</span>
+<span class="ln">print("por bloques   :", por_bloques(a).tolist(), "iguales:", np.array_equal(por_bloques(a), inclusivo))</span>
+<span class="ln">print("secuencial: 15 sumas")</span>
+<span class="ln"></span>
+<span class="ln">n = 2 ** 20</span>
+<span class="ln">x = np.ones(n, dtype=np.int64)</span>
+<span class="ln">print(f"\nn = {n:,}: sumas de cada algoritmo")</span>
+<span class="ln">print(f"  secuencial   : {n - 1:,}")</span>
+<span class="ln">print(f"  Hillis-Steele: {hillis_steele(x)[1]:,}")</span>
+<span class="ln">print(f"  Blelloch     : {blelloch(x)[1]:,}")</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">def medir(f):</span>
+<span class="ln">    mejor = float("inf")</span>
+<span class="ln">    for _ in range(5):</span>
+<span class="ln">        t0 = time.perf_counter()</span>
+<span class="ln">        f(x)</span>
+<span class="ln">        mejor = min(mejor, time.perf_counter() - t0)</span>
+<span class="ln">    return mejor * 1000</span>
+<span class="ln"></span>
+<span class="ln"></span>
+<span class="ln">print("\ntiempo en un hilo (mejor de 5):")</span>
+<span class="ln">print(f"  np.cumsum    : {medir(np.cumsum):7.2f} ms")</span>
+<span class="ln">print(f"  Hillis-Steele: {medir(hillis_steele):7.2f} ms")</span>
+<span class="ln">print(f"  Blelloch     : {medir(blelloch):7.2f} ms")</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 81 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Córrelo:</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python scan.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 scan.py</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> con 16 elementos, Hillis-Steele cuenta 49 sumas y Blelloch 30, contra las 15 del bucle, y los dos dan el resultado de <code>np.cumsum</code> (exclusivo en el caso de Blelloch). Con <span class="math">2^{20}</span> elementos las cuentas son 19.922.945 y 2.097.150 contra 1.048.575, justo las de la tabla del capítulo. Los tiempos son de un solo hilo y miden el trabajo, no la profundidad: en el equipo de referencia fueron 4,76 ms para <code>np.cumsum</code>, 24,76 ms para Blelloch y 104,31 ms para Hillis-Steele, es decir, 5 y 22 veces más lento que el bucle de la biblioteca. Los números exactos dependen de tu procesador, pero el orden entre los tres no. Para que la profundidad pesara habría que repartir cada paso entre muchos procesadores, como hace una GPU.</p></div></section>
+<section><h2>Lo que se construye con <i>scan</i>: compactación, partición y ordenamiento por base</h2><div class="prose"><p>El <i>scan</i> importa menos por sí mismo que por lo que permite escribir sin bucles secuenciales. El caso central es la <b>compactación</b> (<i>stream compaction</i>): quedarse con los elementos que cumplen una condición y dejarlos juntos, sin huecos. Secuencialmente es un contador: «si cumple, escríbelo en <code>salida[k]</code> y suma 1 a <code>k</code>». En paralelo, cada hilo necesita saber <b>dónde</b> escribir sin esperar a los demás, y esa posición es justo un <i>scan</i>.</p></div><figure class="fig fig-flujo" id="07-diagrama-5"><div class="lienzo"><svg viewBox="0 0 850 410" style="min-width:780px" role="img" aria-label="Compactación con scan sobre el arreglo de 16 números, conservando los mayores que 3. Primero se marca con 1 cada elemento elegido; luego se calcula el scan exclusivo de las banderas, que da 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6; por último cada elemento elegido se escribe en la posición que dice su scan. La salida tiene 7 elementos: 7, 4, 6, 5, 8, 4, 6." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a07d5-e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">COMPACTAR CON SCAN: QUEDARSE CON LOS ELEMENTOS MAYORES QUE 3</text>
+<text x="20" y="68" class="t t-s t-b" text-anchor="start">① datos</text>
+<text x="20" y="128" class="t t-s t-b" text-anchor="start">② banderas (x &gt; 3)</text>
+<text x="20" y="188" class="t t-s t-b" text-anchor="start">③ scan exclusivo</text>
+<text x="20" y="202" class="t t-s t-m" text-anchor="start">(de las banderas)</text>
+<rect x="152" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="171.0" y="68" class="t t-m" text-anchor="middle">3</text>
+<rect x="152" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="171.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="152" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="171.0" y="188" class="t t-m" text-anchor="middle">0</text>
+<rect x="194" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="213.0" y="68" class="t t-m" text-anchor="middle">1</text>
+<rect x="194" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="213.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="194" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="213.0" y="188" class="t t-m" text-anchor="middle">0</text>
+<rect x="236" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="255.0" y="68" class="t t-b" text-anchor="middle">7</text>
+<rect x="236" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="255.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="236" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="255.0" y="188" class="t t-b" text-anchor="middle">0</text>
+<rect x="278" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="297.0" y="68" class="t t-m" text-anchor="middle">0</text>
+<rect x="278" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="297.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="278" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="297.0" y="188" class="t t-m" text-anchor="middle">1</text>
+<rect x="320" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="339.0" y="68" class="t t-b" text-anchor="middle">4</text>
+<rect x="320" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="339.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="320" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="339.0" y="188" class="t t-b" text-anchor="middle">1</text>
+<rect x="362" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="381.0" y="68" class="t t-m" text-anchor="middle">1</text>
+<rect x="362" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="381.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="362" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="381.0" y="188" class="t t-m" text-anchor="middle">2</text>
+<rect x="404" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="423.0" y="68" class="t t-b" text-anchor="middle">6</text>
+<rect x="404" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="423.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="404" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="423.0" y="188" class="t t-b" text-anchor="middle">2</text>
+<rect x="446" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="465.0" y="68" class="t t-m" text-anchor="middle">3</text>
+<rect x="446" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="465.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="446" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="465.0" y="188" class="t t-m" text-anchor="middle">3</text>
+<rect x="488" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="507.0" y="68" class="t t-b" text-anchor="middle">5</text>
+<rect x="488" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="507.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="488" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="507.0" y="188" class="t t-b" text-anchor="middle">3</text>
+<rect x="530" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="549.0" y="68" class="t t-m" text-anchor="middle">2</text>
+<rect x="530" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="549.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="530" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="549.0" y="188" class="t t-m" text-anchor="middle">4</text>
+<rect x="572" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="591.0" y="68" class="t t-b" text-anchor="middle">8</text>
+<rect x="572" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="591.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="572" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="591.0" y="188" class="t t-b" text-anchor="middle">4</text>
+<rect x="614" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="633.0" y="68" class="t t-m" text-anchor="middle">1</text>
+<rect x="614" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="633.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="614" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="633.0" y="188" class="t t-m" text-anchor="middle">5</text>
+<rect x="656" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="675.0" y="68" class="t t-m" text-anchor="middle">0</text>
+<rect x="656" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="675.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="656" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="675.0" y="188" class="t t-m" text-anchor="middle">5</text>
+<rect x="698" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="717.0" y="68" class="t t-b" text-anchor="middle">4</text>
+<rect x="698" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="717.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="698" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="717.0" y="188" class="t t-b" text-anchor="middle">5</text>
+<rect x="740" y="50" width="38" height="26" rx="4" class="caja"/>
+<text x="759.0" y="68" class="t t-m" text-anchor="middle">2</text>
+<rect x="740" y="110" width="38" height="26" rx="4" class="caja"/>
+<text x="759.0" y="128" class="t t-m" text-anchor="middle">0</text>
+<rect x="740" y="170" width="38" height="26" rx="4" class="caja"/>
+<text x="759.0" y="188" class="t t-m" text-anchor="middle">6</text>
+<rect x="782" y="50" width="38" height="26" rx="4" class="c-red"/>
+<text x="801.0" y="68" class="t t-b" text-anchor="middle">6</text>
+<rect x="782" y="110" width="38" height="26" rx="4" class="c-red"/>
+<text x="801.0" y="128" class="t t-b" text-anchor="middle">1</text>
+<rect x="782" y="170" width="38" height="26" rx="4" class="c-tra"/>
+<text x="801.0" y="188" class="t t-b" text-anchor="middle">6</text>
+<text x="20" y="258" class="t t-s t-b" text-anchor="start">④ escribir cada elemento</text>
+<text x="20" y="274" class="t t-s t-b" text-anchor="start">elegido en su posición</text>
+<rect x="152" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="171.0" y="318" class="t t-b" text-anchor="middle">7</text>
+<text x="171.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">0</text>
+<rect x="194" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="213.0" y="318" class="t t-b" text-anchor="middle">4</text>
+<text x="213.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">1</text>
+<rect x="236" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="255.0" y="318" class="t t-b" text-anchor="middle">6</text>
+<text x="255.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">2</text>
+<rect x="278" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="297.0" y="318" class="t t-b" text-anchor="middle">5</text>
+<text x="297.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">3</text>
+<rect x="320" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="339.0" y="318" class="t t-b" text-anchor="middle">8</text>
+<text x="339.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">4</text>
+<rect x="362" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="381.0" y="318" class="t t-b" text-anchor="middle">4</text>
+<text x="381.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">5</text>
+<rect x="404" y="300" width="38" height="26" rx="4" class="c-enl"/>
+<text x="423.0" y="318" class="t t-b" text-anchor="middle">6</text>
+<text x="423.0" y="344" class="t t-s t-m t-mono" text-anchor="middle">6</text>
+<text x="20" y="318" class="t t-s t-b" text-anchor="start">salida</text>
+<text x="20" y="344" class="t t-s t-m" text-anchor="start">posición</text>
+<path d="M255.0 198L171.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M339.0 198L213.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M423.0 198L255.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M507.0 198L297.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M591.0 198L339.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M717.0 198L381.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<path d="M801.0 198L423.0 298" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a07d5-e)"/>
+<text x="150" y="376" class="t t-s t-m" text-anchor="start">La posición de salida del elemento i es el scan de las banderas en i: ninguna pareja de hilos escribe en la misma celda.</text>
+<text x="150" y="392" class="t t-s t-m" text-anchor="start">Cada paso es un mapa o un scan: profundidad O(log n), trabajo O(n). Con 7 elementos elegidos, el último scan más su bandera vale 7.</text>
+</svg></div><figcaption><b>Compactar con <i>scan</i>.</b> Con el arreglo de 16 números se quieren los mayores que 3. ① Un mapa marca con 1 los que cumplen. ② Un <i>scan</i> exclusivo de las banderas da, en cada posición, cuántos elegidos hay antes. ③ Cada elemento elegido se escribe en la posición que dice su <i>scan</i>: el 7 va a la 0, el 4 a la 1, el 6 a la 2, y así hasta el último, el 6, que va a la 6. La salida es 7, 4, 6, 5, 8, 4, 6. Nadie escribe donde otro escribe: no hay carreras ni cerrojos.</figcaption></figure><div class="prose"><p>Los tres pasos son un mapa, un <i>scan</i> y otro mapa: trabajo <span class="math">O(n)</span> y profundidad <span class="math">O(\log n)</span>. Es la pieza que usan los sistemas reales para filtrar filas, descartar rayos que no chocan con nada o quedarse con las partículas vivas de una simulación. La misma idea resuelve cualquier caso en que cada hilo produce una cantidad <b>variable</b> de resultados: un <i>scan</i> de esas cantidades da el desplazamiento de cada uno en el arreglo de salida.</p><p>La <b>partición</b> (<i>split</i>) es la compactación de las dos clases a la vez: primero los que cumplen y luego los que no, conservando el orden dentro de cada grupo. Con ella se arma el <b>ordenamiento por base</b> (<i>radix sort</i>), que ordena números enteros bit por bit, sin compararlos, del menos significativo al más significativo. El <a href="https://aaramirez.github.io/algoritmos/03-ordenamiento.html" target="_blank" rel="noopener">capítulo 3 de Algoritmos</a> lo explica en su versión secuencial; la versión paralela cambia solo el paso interno. Con los números del arreglo (que caben en 4 bits, porque el mayor es 8), cada pasada separa por un bit y conserva el orden previo:</p><div class="tbl"><table><thead><tr><th>Después de la pasada</th><th>Arreglo</th></tr></thead><tbody><tr><td>Entrada</td><td>3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6</td></tr><tr><td>bit 0</td><td>0, 4, 6, 2, 8, 0, 4, 2, 6, 3, 1, 7, 1, 3, 5, 1</td></tr><tr><td>bit 1</td><td>0, 4, 8, 0, 4, 1, 1, 5, 1, 6, 2, 2, 6, 3, 7, 3</td></tr><tr><td>bit 2</td><td>0, 8, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7</td></tr><tr><td>bit 3</td><td>0, 0, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7, 8</td></tr></tbody></table></div><p>Cada pasada es una partición: un mapa, un <i>scan</i> y un reparto. Con <span class="math">b</span> bits, el trabajo es <span class="math">O(bn)</span> y la profundidad, <span class="math">O(b \log n)</span>. Para enteros y números decimales de 32 bits, <span class="math">b</span> es una constante, y el ordenamiento por base es lineal en <span class="math">n</span>. Por eso las bibliotecas de GPU de NVIDIA, como <b>Thrust</b> (la biblioteca de algoritmos paralelos de NVIDIA, sobre CUDA) y <b>CUB</b> (<i>CUDA UnBound</i>, hecha para <b>CUDA</b>, <i>Compute Unified Device Architecture</i>, el modelo de programación de NVIDIA del <a href="09-cuda-y-webgpu.html">capítulo 9</a>), lo usan para ordenar tipos numéricos, y Satish, Harris y Garland mostraron en 2009 que era el más rápido en GPU para claves numéricas.</p></div></section>
+<section><h2>Plantillas (<i>stencils</i>): el filtro de desenfoque como patrón</h2><div class="prose"><p>Una <b>plantilla</b> (<i>stencil</i>) calcula cada elemento de una cuadrícula con los vecinos que lo rodean en un patrón fijo. El filtro de desenfoque del curso es una plantilla de radio <span class="math">r</span>: cada píxel de salida es el promedio de una ventana de <span class="math">(2r+1)^2</span> píxeles de entrada. La misma forma aparece en la ecuación del calor, en el simulador de olas, en el juego de la vida y en las convoluciones de una red neuronal.</p><p>Una plantilla es un mapa, así que su paralelismo es total: cada píxel de salida se calcula sin mirar a los demás. Para el filtro, el trabajo es <span class="math">(2r+1)^2 \cdot n</span> y la profundidad es corta. Lo que cuesta es la memoria. Con <span class="math">r = 4</span> cada píxel lee 81 vecinos, y píxeles contiguos comparten casi todos. Si cada hilo los lee por su cuenta de la memoria principal, se trae el mismo dato 81 veces.</p></div><figure class="fig fig-esquema" id="07-diagrama-6"><div class="lienzo"><svg viewBox="0 0 870 360" style="min-width:780px" role="img" aria-label="Dos vistas del filtro de desenfoque como plantilla. A la izquierda, un píxel de salida con radio 4 lee una ventana de 9 por 9, 81 vecinos. A la derecha, un bloque de 16 por 16 píxeles de salida necesita un borde o halo de ancho 4 a su alrededor, 24 por 24 igual 576 entradas, es decir 2,25 lecturas de memoria por salida en lugar de 81. Un cuadro compara el costo por píxel: directo 81 lecturas, separable en dos pasadas 18 y con tabla de sumas 4." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">EL FILTRO COMO PLANTILLA (STENCIL): VENTANA Y BORDE (HALO)</text>
+<rect x="40" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="60" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="82" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="104" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="126" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="148" width="22" height="22" rx="2" class="c-fis"/>
+<rect x="150" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="148" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="170" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="192" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="214" width="22" height="22" rx="2" class="c-red"/>
+<rect x="40" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="62" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="84" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="106" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="128" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="150" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="172" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="194" y="236" width="22" height="22" rx="2" class="c-red"/>
+<rect x="216" y="236" width="22" height="22" rx="2" class="c-red"/>
+<text x="139.0" y="280" class="t t-s t-b" text-anchor="middle">Un píxel de salida, r = 4</text>
+<text x="139.0" y="296" class="t t-s" text-anchor="middle">lee 9 × 9 = 81 vecinos</text>
+<text x="139.0" y="312" class="t t-s t-m" text-anchor="middle">(el naranja es el píxel que se escribe)</text>
+<rect x="330" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="52" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="62" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="72" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="82" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="92" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="92" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="102" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="102" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="112" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="112" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="122" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="122" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="132" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="132" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="142" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="142" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="152" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="152" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="162" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="162" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="172" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="172" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="182" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="182" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="192" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="192" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="202" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="202" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="212" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="212" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="222" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="222" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="232" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="232" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="380" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="390" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="400" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="410" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="420" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="430" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="440" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="450" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="460" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="470" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="480" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="490" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="500" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="510" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="520" y="242" width="10" height="10" rx="1" class="c-tra"/>
+<rect x="530" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="242" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="252" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="262" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="272" width="10" height="10" rx="1" class="c-red"/>
+<rect x="330" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="340" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="350" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="360" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="370" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="380" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="390" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="400" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="410" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="420" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="430" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="440" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="450" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="460" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="470" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="480" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="490" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="500" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="510" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="520" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="530" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="540" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="550" y="282" width="10" height="10" rx="1" class="c-red"/>
+<rect x="560" y="282" width="10" height="10" rx="1" class="c-red"/>
+<text x="450" y="314" class="t t-s t-b" text-anchor="middle">Un bloque de 16 × 16 salidas = 256 píxeles</text>
+<text x="450" y="330" class="t t-s" text-anchor="middle">necesita 24 × 24 = 576 entradas: 2,25 lecturas por salida</text>
+<text x="450" y="346" class="t t-s t-m" text-anchor="middle">(violeta: lo que escribe; azul: el borde o halo de ancho r = 4)</text>
+<rect x="620" y="60" width="225" height="200" rx="8" class="caja"/>
+<text x="732" y="84" class="t t-s t-b" text-anchor="middle">Costo por píxel (r = 4)</text>
+<text x="632" y="112" class="t t-s" text-anchor="start">Directo, 2D</text>
+<text x="833" y="112" class="t t-s t-b t-mono" text-anchor="end">81 lecturas</text>
+<text x="632" y="144" class="t t-s" text-anchor="start">Separable, 2 pasadas</text>
+<text x="833" y="144" class="t t-s t-b t-mono" text-anchor="end">18 lecturas</text>
+<text x="632" y="176" class="t t-s" text-anchor="start">Tabla de sumas (scan)</text>
+<text x="833" y="176" class="t t-s t-b t-mono" text-anchor="end">4 lecturas</text>
+<text x="730" y="232" class="t t-s t-m" text-anchor="middle">El bloque con halo no reduce las</text>
+<text x="730" y="248" class="t t-s t-m" text-anchor="middle">cuentas: reduce las lecturas de memoria.</text>
+</svg></div><figcaption><b>El filtro como plantilla.</b> A la izquierda, un píxel de salida con <span class="math">r = 4</span> lee una ventana de 9 × 9 = 81 vecinos. A la derecha, un bloque de 16 × 16 = 256 píxeles de salida necesita un borde, o <b>halo</b>, de ancho <span class="math">r</span> a su alrededor: 24 × 24 = 576 entradas. Si el bloque trae esas 576 una sola vez a una memoria cercana, cada salida cuesta 2,25 lecturas de memoria lejana, en lugar de 81. El cuadro de la derecha compara el costo por píxel de tres maneras de calcular el mismo filtro.</figcaption></figure><div class="prose"><p>El <b>halo</b> (<i>halo</i>, o <i>ghost cells</i>, celdas fantasma) es la idea que se repite a lo largo del curso. En una CPU es el bloque de filas que cabe en la caché (el <a href="03-memoria-y-localidad.html">capítulo 3</a> lo usó como <i>tiling</i>). En una GPU es una tabla en la memoria compartida, que se estudia en el <a href="09-cuda-y-webgpu.html">capítulo 9</a>. Entre máquinas es el intercambio con los vecinos del <a href="11-mpi.html">capítulo 11</a>: con 4 procesos de 270 filas y <span class="math">r = 4</span>, cada borde envía 30.720 bytes.</p><p>También se puede cambiar el algoritmo en lugar de la memoria. El filtro de caja es <b>separable</b> (<i>separable</i>): una pasada horizontal de <span class="math">2r+1</span> píxeles y otra vertical de <span class="math">2r+1</span> dan el mismo resultado que la ventana cuadrada, con <span class="math">2(2r+1) = 18</span> lecturas por píxel en vez de 81. Y si se calcula una <b>tabla de sumas</b> (<i>summed-area table</i>, o imagen integral, de Franklin Crow, 1984), que es un <i>scan</i> de cada fila y luego de cada columna, la suma de cualquier ventana sale con 4 lecturas, sin importar el radio. Es un uso directo del <i>scan</i> de la sección anterior. Las dos versiones tienen su precio. La separable lee y escribe la imagen dos veces, y el programa del curso ya está limitado por memoria con <span class="math">r = 4</span>: su cota ideal de 0,486 ms con 4 núcleos se duplica. La tabla de sumas pierde precisión en <code>float</code>, porque acumula millones de valores y los últimos dígitos se pierden: se hace con <code>double</code> o con enteros. Son optimizaciones que se miden, no que se suponen.</p></div></section>
+<section><h2>Ordenamiento bitónico y <i>merge sort</i> paralelo</h2><div class="prose"><p>Una <b>red de ordenamiento</b> (<i>sorting network</i>) es una secuencia fija de comparadores: cada uno mira dos posiciones y deja el menor en una y el mayor en la otra. Lo que las hace especiales es que la secuencia <b>no depende de los datos</b>. No hay <code>if</code> que decida qué comparar después, y eso es justo lo que quiere una GPU, donde miles de hilos hacen lo mismo a la vez.</p><p>La red más usada es el <b>ordenamiento bitónico</b> (<i>bitonic sort</i>), de Kenneth Batcher (1968). Una secuencia es <b>bitónica</b> (<i>bitonic</i>) si primero sube y luego baja, o es una rotación de una así. La clave es que una secuencia bitónica se ordena con una sola cascada de comparaciones: se compara cada elemento de la primera mitad con el de la segunda mitad en la misma posición, dejando el menor a la izquierda; después de eso, cada mitad es bitónica y todo lo de la izquierda es menor o igual a lo de la derecha, y se repite con cada mitad. Para ordenar un arreglo cualquiera se ordenan sus dos mitades en sentidos opuestos (una creciente y otra decreciente, que juntas forman una secuencia bitónica) y se mezclan.</p><p>El resultado, con <span class="math">n = 2^k</span>, tiene <span class="math">k(k+1)/2</span> pasos, cada uno de <span class="math">n/2</span> comparaciones independientes. Para <span class="math">n = 16</span>: <span class="math">4 \cdot 5/2 = 10</span> pasos de 8 comparadores, 80 comparaciones.</p></div><figure class="fig fig-esquema" id="07-diagrama-7"><div class="lienzo"><svg viewBox="0 0 900 470" style="min-width:780px" role="img" aria-label="Red de ordenamiento bitónico para 16 valores. Hay 16 cables horizontales y 10 columnas de comparadores; cada columna tiene 8 comparadores que actúan a la vez entre pares de cables a distancia j. Las columnas se agrupan en mezclas de 2, de 4, de 8 y de 16, con 1, 2, 3 y 4 columnas. En total son 10 pasos por 8 comparaciones, es decir 80 comparaciones. Los comparadores violeta dejan el menor arriba y los rosa lo dejan abajo." xmlns="http://www.w3.org/2000/svg">
+<defs></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">RED DE ORDENAMIENTO BITÓNICO DE 16 ENTRADAS: 10 PASOS DE 8 COMPARADORES</text>
+<path d="M56 62L730 62" class="ln" style="opacity:.6"/>
+<text x="46" y="66" class="t t-s t-m t-mono" text-anchor="end">0</text>
+<path d="M56 83L730 83" class="ln" style="opacity:.6"/>
+<text x="46" y="87" class="t t-s t-m t-mono" text-anchor="end">1</text>
+<path d="M56 104L730 104" class="ln" style="opacity:.6"/>
+<text x="46" y="108" class="t t-s t-m t-mono" text-anchor="end">2</text>
+<path d="M56 125L730 125" class="ln" style="opacity:.6"/>
+<text x="46" y="129" class="t t-s t-m t-mono" text-anchor="end">3</text>
+<path d="M56 146L730 146" class="ln" style="opacity:.6"/>
+<text x="46" y="150" class="t t-s t-m t-mono" text-anchor="end">4</text>
+<path d="M56 167L730 167" class="ln" style="opacity:.6"/>
+<text x="46" y="171" class="t t-s t-m t-mono" text-anchor="end">5</text>
+<path d="M56 188L730 188" class="ln" style="opacity:.6"/>
+<text x="46" y="192" class="t t-s t-m t-mono" text-anchor="end">6</text>
+<path d="M56 209L730 209" class="ln" style="opacity:.6"/>
+<text x="46" y="213" class="t t-s t-m t-mono" text-anchor="end">7</text>
+<path d="M56 230L730 230" class="ln" style="opacity:.6"/>
+<text x="46" y="234" class="t t-s t-m t-mono" text-anchor="end">8</text>
+<path d="M56 251L730 251" class="ln" style="opacity:.6"/>
+<text x="46" y="255" class="t t-s t-m t-mono" text-anchor="end">9</text>
+<path d="M56 272L730 272" class="ln" style="opacity:.6"/>
+<text x="46" y="276" class="t t-s t-m t-mono" text-anchor="end">10</text>
+<path d="M56 293L730 293" class="ln" style="opacity:.6"/>
+<text x="46" y="297" class="t t-s t-m t-mono" text-anchor="end">11</text>
+<path d="M56 314L730 314" class="ln" style="opacity:.6"/>
+<text x="46" y="318" class="t t-s t-m t-mono" text-anchor="end">12</text>
+<path d="M56 335L730 335" class="ln" style="opacity:.6"/>
+<text x="46" y="339" class="t t-s t-m t-mono" text-anchor="end">13</text>
+<path d="M56 356L730 356" class="ln" style="opacity:.6"/>
+<text x="46" y="360" class="t t-s t-m t-mono" text-anchor="end">14</text>
+<path d="M56 377L730 377" class="ln" style="opacity:.6"/>
+<text x="46" y="381" class="t t-s t-m t-mono" text-anchor="end">15</text>
+<path d="M70 62L70 83" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="70" cy="62" r="3.6" class="k-tra"/>
+<circle cx="70" cy="83" r="3.6" class="k-tra"/>
+<path d="M70 104L70 125" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="70" cy="104" r="3.6" class="k-apl"/>
+<circle cx="70" cy="125" r="3.6" class="k-apl"/>
+<path d="M70 146L70 167" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="70" cy="146" r="3.6" class="k-tra"/>
+<circle cx="70" cy="167" r="3.6" class="k-tra"/>
+<path d="M70 188L70 209" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="70" cy="188" r="3.6" class="k-apl"/>
+<circle cx="70" cy="209" r="3.6" class="k-apl"/>
+<path d="M70 230L70 251" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="70" cy="230" r="3.6" class="k-tra"/>
+<circle cx="70" cy="251" r="3.6" class="k-tra"/>
+<path d="M70 272L70 293" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="70" cy="272" r="3.6" class="k-apl"/>
+<circle cx="70" cy="293" r="3.6" class="k-apl"/>
+<path d="M70 314L70 335" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="70" cy="314" r="3.6" class="k-tra"/>
+<circle cx="70" cy="335" r="3.6" class="k-tra"/>
+<path d="M70 356L70 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="70" cy="356" r="3.6" class="k-apl"/>
+<circle cx="70" cy="377" r="3.6" class="k-apl"/>
+<text x="70" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=1</text>
+<path d="M138 62L138 104" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="138" cy="62" r="3.6" class="k-tra"/>
+<circle cx="138" cy="104" r="3.6" class="k-tra"/>
+<path d="M138 83L138 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="138" cy="83" r="3.6" class="k-tra"/>
+<circle cx="138" cy="125" r="3.6" class="k-tra"/>
+<path d="M138 146L138 188" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="138" cy="146" r="3.6" class="k-apl"/>
+<circle cx="138" cy="188" r="3.6" class="k-apl"/>
+<path d="M138 167L138 209" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="138" cy="167" r="3.6" class="k-apl"/>
+<circle cx="138" cy="209" r="3.6" class="k-apl"/>
+<path d="M138 230L138 272" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="138" cy="230" r="3.6" class="k-tra"/>
+<circle cx="138" cy="272" r="3.6" class="k-tra"/>
+<path d="M138 251L138 293" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="138" cy="251" r="3.6" class="k-tra"/>
+<circle cx="138" cy="293" r="3.6" class="k-tra"/>
+<path d="M138 314L138 356" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="138" cy="314" r="3.6" class="k-apl"/>
+<circle cx="138" cy="356" r="3.6" class="k-apl"/>
+<path d="M138 335L138 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="138" cy="335" r="3.6" class="k-apl"/>
+<circle cx="138" cy="377" r="3.6" class="k-apl"/>
+<text x="138" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=2</text>
+<path d="M206 62L206 83" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="206" cy="62" r="3.6" class="k-tra"/>
+<circle cx="206" cy="83" r="3.6" class="k-tra"/>
+<path d="M206 104L206 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="206" cy="104" r="3.6" class="k-tra"/>
+<circle cx="206" cy="125" r="3.6" class="k-tra"/>
+<path d="M206 146L206 167" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="206" cy="146" r="3.6" class="k-apl"/>
+<circle cx="206" cy="167" r="3.6" class="k-apl"/>
+<path d="M206 188L206 209" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="206" cy="188" r="3.6" class="k-apl"/>
+<circle cx="206" cy="209" r="3.6" class="k-apl"/>
+<path d="M206 230L206 251" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="206" cy="230" r="3.6" class="k-tra"/>
+<circle cx="206" cy="251" r="3.6" class="k-tra"/>
+<path d="M206 272L206 293" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="206" cy="272" r="3.6" class="k-tra"/>
+<circle cx="206" cy="293" r="3.6" class="k-tra"/>
+<path d="M206 314L206 335" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="206" cy="314" r="3.6" class="k-apl"/>
+<circle cx="206" cy="335" r="3.6" class="k-apl"/>
+<path d="M206 356L206 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="206" cy="356" r="3.6" class="k-apl"/>
+<circle cx="206" cy="377" r="3.6" class="k-apl"/>
+<text x="206" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=1</text>
+<path d="M274 62L274 146" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="274" cy="62" r="3.6" class="k-tra"/>
+<circle cx="274" cy="146" r="3.6" class="k-tra"/>
+<path d="M274 83L274 167" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="274" cy="83" r="3.6" class="k-tra"/>
+<circle cx="274" cy="167" r="3.6" class="k-tra"/>
+<path d="M274 104L274 188" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="274" cy="104" r="3.6" class="k-tra"/>
+<circle cx="274" cy="188" r="3.6" class="k-tra"/>
+<path d="M274 125L274 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="274" cy="125" r="3.6" class="k-tra"/>
+<circle cx="274" cy="209" r="3.6" class="k-tra"/>
+<path d="M274 230L274 314" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="274" cy="230" r="3.6" class="k-apl"/>
+<circle cx="274" cy="314" r="3.6" class="k-apl"/>
+<path d="M274 251L274 335" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="274" cy="251" r="3.6" class="k-apl"/>
+<circle cx="274" cy="335" r="3.6" class="k-apl"/>
+<path d="M274 272L274 356" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="274" cy="272" r="3.6" class="k-apl"/>
+<circle cx="274" cy="356" r="3.6" class="k-apl"/>
+<path d="M274 293L274 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="274" cy="293" r="3.6" class="k-apl"/>
+<circle cx="274" cy="377" r="3.6" class="k-apl"/>
+<text x="274" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=4</text>
+<path d="M342 62L342 104" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="342" cy="62" r="3.6" class="k-tra"/>
+<circle cx="342" cy="104" r="3.6" class="k-tra"/>
+<path d="M342 83L342 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="342" cy="83" r="3.6" class="k-tra"/>
+<circle cx="342" cy="125" r="3.6" class="k-tra"/>
+<path d="M342 146L342 188" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="342" cy="146" r="3.6" class="k-tra"/>
+<circle cx="342" cy="188" r="3.6" class="k-tra"/>
+<path d="M342 167L342 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="342" cy="167" r="3.6" class="k-tra"/>
+<circle cx="342" cy="209" r="3.6" class="k-tra"/>
+<path d="M342 230L342 272" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="342" cy="230" r="3.6" class="k-apl"/>
+<circle cx="342" cy="272" r="3.6" class="k-apl"/>
+<path d="M342 251L342 293" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="342" cy="251" r="3.6" class="k-apl"/>
+<circle cx="342" cy="293" r="3.6" class="k-apl"/>
+<path d="M342 314L342 356" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="342" cy="314" r="3.6" class="k-apl"/>
+<circle cx="342" cy="356" r="3.6" class="k-apl"/>
+<path d="M342 335L342 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="342" cy="335" r="3.6" class="k-apl"/>
+<circle cx="342" cy="377" r="3.6" class="k-apl"/>
+<text x="342" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=2</text>
+<path d="M410 62L410 83" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="410" cy="62" r="3.6" class="k-tra"/>
+<circle cx="410" cy="83" r="3.6" class="k-tra"/>
+<path d="M410 104L410 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="410" cy="104" r="3.6" class="k-tra"/>
+<circle cx="410" cy="125" r="3.6" class="k-tra"/>
+<path d="M410 146L410 167" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="410" cy="146" r="3.6" class="k-tra"/>
+<circle cx="410" cy="167" r="3.6" class="k-tra"/>
+<path d="M410 188L410 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="410" cy="188" r="3.6" class="k-tra"/>
+<circle cx="410" cy="209" r="3.6" class="k-tra"/>
+<path d="M410 230L410 251" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="410" cy="230" r="3.6" class="k-apl"/>
+<circle cx="410" cy="251" r="3.6" class="k-apl"/>
+<path d="M410 272L410 293" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="410" cy="272" r="3.6" class="k-apl"/>
+<circle cx="410" cy="293" r="3.6" class="k-apl"/>
+<path d="M410 314L410 335" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="410" cy="314" r="3.6" class="k-apl"/>
+<circle cx="410" cy="335" r="3.6" class="k-apl"/>
+<path d="M410 356L410 377" class="ln s-apl" style="stroke-width:2.2"/>
+<circle cx="410" cy="356" r="3.6" class="k-apl"/>
+<circle cx="410" cy="377" r="3.6" class="k-apl"/>
+<text x="410" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=1</text>
+<path d="M478 62L478 230" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="62" r="3.6" class="k-tra"/>
+<circle cx="478" cy="230" r="3.6" class="k-tra"/>
+<path d="M478 83L478 251" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="83" r="3.6" class="k-tra"/>
+<circle cx="478" cy="251" r="3.6" class="k-tra"/>
+<path d="M478 104L478 272" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="104" r="3.6" class="k-tra"/>
+<circle cx="478" cy="272" r="3.6" class="k-tra"/>
+<path d="M478 125L478 293" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="125" r="3.6" class="k-tra"/>
+<circle cx="478" cy="293" r="3.6" class="k-tra"/>
+<path d="M478 146L478 314" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="146" r="3.6" class="k-tra"/>
+<circle cx="478" cy="314" r="3.6" class="k-tra"/>
+<path d="M478 167L478 335" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="167" r="3.6" class="k-tra"/>
+<circle cx="478" cy="335" r="3.6" class="k-tra"/>
+<path d="M478 188L478 356" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="188" r="3.6" class="k-tra"/>
+<circle cx="478" cy="356" r="3.6" class="k-tra"/>
+<path d="M478 209L478 377" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="478" cy="209" r="3.6" class="k-tra"/>
+<circle cx="478" cy="377" r="3.6" class="k-tra"/>
+<text x="478" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=8</text>
+<path d="M546 62L546 146" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="62" r="3.6" class="k-tra"/>
+<circle cx="546" cy="146" r="3.6" class="k-tra"/>
+<path d="M546 83L546 167" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="83" r="3.6" class="k-tra"/>
+<circle cx="546" cy="167" r="3.6" class="k-tra"/>
+<path d="M546 104L546 188" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="104" r="3.6" class="k-tra"/>
+<circle cx="546" cy="188" r="3.6" class="k-tra"/>
+<path d="M546 125L546 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="125" r="3.6" class="k-tra"/>
+<circle cx="546" cy="209" r="3.6" class="k-tra"/>
+<path d="M546 230L546 314" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="230" r="3.6" class="k-tra"/>
+<circle cx="546" cy="314" r="3.6" class="k-tra"/>
+<path d="M546 251L546 335" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="251" r="3.6" class="k-tra"/>
+<circle cx="546" cy="335" r="3.6" class="k-tra"/>
+<path d="M546 272L546 356" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="272" r="3.6" class="k-tra"/>
+<circle cx="546" cy="356" r="3.6" class="k-tra"/>
+<path d="M546 293L546 377" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="546" cy="293" r="3.6" class="k-tra"/>
+<circle cx="546" cy="377" r="3.6" class="k-tra"/>
+<text x="546" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=4</text>
+<path d="M614 62L614 104" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="62" r="3.6" class="k-tra"/>
+<circle cx="614" cy="104" r="3.6" class="k-tra"/>
+<path d="M614 83L614 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="83" r="3.6" class="k-tra"/>
+<circle cx="614" cy="125" r="3.6" class="k-tra"/>
+<path d="M614 146L614 188" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="146" r="3.6" class="k-tra"/>
+<circle cx="614" cy="188" r="3.6" class="k-tra"/>
+<path d="M614 167L614 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="167" r="3.6" class="k-tra"/>
+<circle cx="614" cy="209" r="3.6" class="k-tra"/>
+<path d="M614 230L614 272" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="230" r="3.6" class="k-tra"/>
+<circle cx="614" cy="272" r="3.6" class="k-tra"/>
+<path d="M614 251L614 293" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="251" r="3.6" class="k-tra"/>
+<circle cx="614" cy="293" r="3.6" class="k-tra"/>
+<path d="M614 314L614 356" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="314" r="3.6" class="k-tra"/>
+<circle cx="614" cy="356" r="3.6" class="k-tra"/>
+<path d="M614 335L614 377" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="614" cy="335" r="3.6" class="k-tra"/>
+<circle cx="614" cy="377" r="3.6" class="k-tra"/>
+<text x="614" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=2</text>
+<path d="M682 62L682 83" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="62" r="3.6" class="k-tra"/>
+<circle cx="682" cy="83" r="3.6" class="k-tra"/>
+<path d="M682 104L682 125" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="104" r="3.6" class="k-tra"/>
+<circle cx="682" cy="125" r="3.6" class="k-tra"/>
+<path d="M682 146L682 167" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="146" r="3.6" class="k-tra"/>
+<circle cx="682" cy="167" r="3.6" class="k-tra"/>
+<path d="M682 188L682 209" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="188" r="3.6" class="k-tra"/>
+<circle cx="682" cy="209" r="3.6" class="k-tra"/>
+<path d="M682 230L682 251" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="230" r="3.6" class="k-tra"/>
+<circle cx="682" cy="251" r="3.6" class="k-tra"/>
+<path d="M682 272L682 293" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="272" r="3.6" class="k-tra"/>
+<circle cx="682" cy="293" r="3.6" class="k-tra"/>
+<path d="M682 314L682 335" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="314" r="3.6" class="k-tra"/>
+<circle cx="682" cy="335" r="3.6" class="k-tra"/>
+<path d="M682 356L682 377" class="ln s-tra" style="stroke-width:2.2"/>
+<circle cx="682" cy="356" r="3.6" class="k-tra"/>
+<circle cx="682" cy="377" r="3.6" class="k-tra"/>
+<text x="682" y="404" class="t t-s t-m t-mono" text-anchor="middle">j=1</text>
+<path d="M50 422L90 422" class="ln" style="stroke-width:1.6"/>
+<text x="70.0" y="438" class="t t-s t-b" text-anchor="middle">mezcla de 2</text>
+<path d="M118 422L226 422" class="ln" style="stroke-width:1.6"/>
+<text x="172.0" y="438" class="t t-s t-b" text-anchor="middle">mezcla de 4</text>
+<path d="M254 422L430 422" class="ln" style="stroke-width:1.6"/>
+<text x="342.0" y="438" class="t t-s t-b" text-anchor="middle">mezcla de 8</text>
+<path d="M458 422L702 422" class="ln" style="stroke-width:1.6"/>
+<text x="580.0" y="438" class="t t-s t-b" text-anchor="middle">mezcla de 16</text>
+<text x="745" y="90" class="t t-s k-tra" text-anchor="start">violeta: la menor</text>
+<text x="745" y="104" class="t t-s k-tra" text-anchor="start">queda arriba</text>
+<text x="745" y="130" class="t t-s k-apl" text-anchor="start">rosa: la menor</text>
+<text x="745" y="144" class="t t-s k-apl" text-anchor="start">queda abajo</text>
+<text x="745" y="180" class="t t-s t-b" text-anchor="start">cada columna:</text>
+<text x="745" y="194" class="t t-s" text-anchor="start">8 comparaciones</text>
+<text x="745" y="208" class="t t-s" text-anchor="start">a la vez</text>
+</svg></div><figcaption><b>Red de ordenamiento bitónico de 16 entradas.</b> Los 16 cables van de izquierda a derecha y cada columna es un paso, con sus 8 comparadores trabajando a la vez entre cables a distancia <span class="math">j</span>. Las columnas forman mezclas de 2, de 4, de 8 y de 16 elementos, con 1, 2, 3 y 4 columnas. Los comparadores violeta dejan el menor arriba y los rosa, abajo (esa alternancia arma las secuencias bitónicas). En total son 10 pasos de 8 comparaciones: 80.</figcaption></figure><div class="prose"><p>La red es <b>eficiente en profundidad</b>, <span class="math">O(\log^2 n)</span>, pero no en trabajo: hace <span class="math">\tfrac{n}{4}\log_2 n\,(\log_2 n + 1)</span> comparaciones, es decir <span class="math">O(n \log^2 n)</span>, contra las <span class="math">n \log_2 n - n + 1 = 49</span> comparaciones como máximo que gasta el <i>merge sort</i> secuencial con 16 elementos. Es el precio de la regularidad: 80 comparaciones frente a 49. Pero la regularidad paga: no hay saltos, los accesos son predecibles y el patrón se escribe con una fórmula (<code>i ^ j</code> es el cable con el que se compara el cable <code>i</code>). Por eso se usa para ordenar dentro de un bloque de GPU o de un registro vectorial.</p></div><div class="lab" id="07-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Red de ordenamiento bitónico: mira cómo cada etapa compara pares a la vez</h3></div><p class="hint">Avanza etapa por etapa con el arreglo del curso (16 elementos, 10 etapas). En cada etapa todos los comparadores de una columna actúan a la vez: los que intercambiaron se pintan de naranja. A la izquierda de cada cable está el valor de entrada y a la derecha, el que tiene después de la etapa elegida. Cambia a 8 elementos (6 etapas) o a 32 (15 etapas) y mira cómo crece el trabajo mucho más rápido que el número de etapas.</p><style>
+[id="07-lab-3"] .c07c-svg{width:100%;height:auto;display:block;background:var(--paper);border-radius:8px}
+[id="07-lab-3"] .c07c-svg text{font-family:var(--f-display);fill:var(--ink)}
+[id="07-lab-3"] .c07c-svg .m{fill:var(--muted)}
+</style>
+<div class="opciones">
+  <label>Elementos<select id="c07c-n"><option value="8">8 (6 pasos)</option><option value="16" selected>16 (10 pasos)</option><option value="32">32 (15 pasos)</option></select></label>
+</div>
+<div class="ctls">
+  <label class="ctl">Etapa <output id="c07c-e-o">0</output><input id="c07c-e" type="range" min="0" max="10" step="1" value="0"></label>
+</div>
+<div class="btns" role="group" aria-label="Controles">
+  <button type="button" id="c07c-sig" class="primary">Siguiente etapa</button>
+  <button type="button" id="c07c-curso">Arreglo del curso</button>
+  <button type="button" id="c07c-azar">Mezclar al azar</button>
+</div>
+<svg class="c07c-svg" id="c07c-svg" viewBox="0 0 660 400" role="img" aria-label="Red de ordenamiento bitónico con los valores sobre cada cable después de cada etapa y los comparadores de la etapa elegida resaltados"></svg>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>comparador ascendente (menor arriba)</span><span><i style="background:var(--c-apl)"></i>descendente (menor abajo)</span><span><i style="background:var(--c-fis)"></i>intercambió</span></div>
+<div class="readout texto" id="c07c-out" aria-live="polite"></div></div><div class="prose"><p>El <b><i>merge sort</i> paralelo</b> parte de otra idea: el ordenamiento por mezcla del <a href="https://aaramirez.github.io/algoritmos/02-divide-y-venceras.html" target="_blank" rel="noopener">capítulo 2 de Algoritmos</a> divide, ordena las dos mitades y las mezcla. Las dos mitades son independientes, así que se ordenan a la vez con <i>fork-join</i> (el modelo del <a href="05-hilos-y-openmp.html">capítulo 5</a>). Pero si la mezcla final sigue siendo un bucle secuencial, su costo domina: la profundidad cumple</p><div class="math-display">D(n) = D(n/2) + O(n),</div><p>que da <span class="math">O(n)</span>, y el paralelismo disponible es solo de orden <span class="math">\log n</span>.</p><p>La salida es <b>mezclar en paralelo</b>. Se toma la mediana de uno de los dos arreglos, se busca con búsqueda binaria dónde caería en el otro y así se parte la mezcla en dos mezclas independientes, que se reparten de nuevo. Con eso la mezcla tiene profundidad <span class="math">O(\log^2 n)</span> y el ordenamiento completo <span class="math">O(\log^3 n)</span> con trabajo <span class="math">O(n \log n)</span>, como se demuestra en el capítulo de algoritmos multihilo del libro de Cormen y colaboradores. En la práctica se parte la mezcla en <span class="math">p</span> trozos de igual tamaño por búsqueda binaria sobre las diagonales de la matriz de comparaciones (<i>merge path</i>). Richard Cole demostró en 1988 que se puede llegar a <span class="math">O(\log n)</span> de profundidad con trabajo óptimo, a costa de un algoritmo muy complicado que casi nadie implementa.</p></div></section>
+<section><h2>Algoritmos eficientes en trabajo: no gastar más operaciones que la versión secuencial</h2><div class="prose"><p>El criterio que ordena todo lo anterior se llama <b>eficiencia en trabajo</b> (<i>work efficiency</i>): un algoritmo paralelo es eficiente en trabajo si hace <span class="math">O(W_{\text{sec}})</span> operaciones, es decir, a lo sumo un múltiplo constante de las del mejor algoritmo secuencial. (La complejidad de los algoritmos secuenciales es tema del curso Algoritmos; aquí solo se compara con ella.) Con <span class="math">T_p \le W/p + D</span> se ve por qué: con pocos procesadores el término <span class="math">W/p</span> domina, y un algoritmo que gasta el doble de operaciones tarda el doble, por muy corta que sea su profundidad.</p><div class="tbl"><table><thead><tr><th>Patrón</th><th>Trabajo y profundidad</th><th>¿Eficiente en trabajo?</th></tr></thead><tbody><tr><td>Mapa</td><td><span class="math">n</span> y <span class="math">1</span></td><td>Sí</td></tr><tr><td>Reducción en árbol</td><td><span class="math">n - 1</span> y <span class="math">\log n</span></td><td>Sí</td></tr><tr><td><i>Scan</i> de Hillis-Steele</td><td><span class="math">n \log n</span> y <span class="math">\log n</span></td><td>No</td></tr><tr><td><i>Scan</i> de Blelloch</td><td><span class="math">2(n - 1)</span> y <span class="math">2 \log n</span></td><td>Sí</td></tr><tr><td>Compactación</td><td><span class="math">O(n)</span> y <span class="math">O(\log n)</span></td><td>Sí</td></tr><tr><td>Ordenamiento por base, con <span class="math">b</span> bits</td><td><span class="math">O(bn)</span> y <span class="math">O(b \log n)</span></td><td>Sí, para <span class="math">b</span> fijo</td></tr><tr><td>Ordenamiento bitónico</td><td><span class="math">O(n \log^2 n)</span> y <span class="math">O(\log^2 n)</span></td><td>No</td></tr><tr><td><i>Merge sort</i> con mezcla paralela</td><td><span class="math">O(n \log n)</span> y <span class="math">O(\log^3 n)</span></td><td>Sí</td></tr></tbody></table></div><p>Que un algoritmo sea ineficiente en trabajo no lo descarta: Hillis-Steele gana cuando <span class="math">p \ge n</span>, y el bitónico gana cuando el hardware prefiere un patrón regular y sin saltos. Pero es una decisión que se toma sabiendo cuánto se paga, no por haber contado solo los pasos. Y lo contrario también vale: un algoritmo eficiente en trabajo con profundidad <span class="math">O(n)</span> no se acelera con más procesadores, por el capítulo 2.</p><p>La regla práctica del curso es la misma de los capítulos anteriores. Primero se mide el programa secuencial, porque es el punto de comparación. Después se elige el patrón que lo expresa (mapa, reducción, <i>scan</i>, plantilla), se escoge entre sus versiones según el número de procesadores que hay de verdad y se mide de nuevo.</p></div><div class="ml"><b>En la práctica</b><p><b>Los patrones ya vienen en las bibliotecas.</b> Nadie escribe un <i>scan</i> a mano para producción. En C++17, <code>std::inclusive_scan</code> y <code>std::exclusive_scan</code> aceptan una política de ejecución paralela, y <code>std::sort</code> también. OpenMP 5.0 agregó la directiva <code>scan</code> para los bucles de prefijo, además de <code>reduction</code>. En GPU, Thrust y CUB (de NVIDIA) traen <code>inclusive_scan</code>, <code>reduce</code>, <code>sort</code> y compactación, y el <i>scan</i> de CUB lee los datos una sola vez con una técnica de Merrill y Garland (2016) en la que cada bloque mira hacia atrás los totales de sus vecinos. En NumPy, <code>np.cumsum</code>, <code>np.add.reduce</code> y <code>np.sort</code> son los mismos patrones en un solo hilo. Entender los trabajos y las profundidades sirve para elegir entre ellos y para saber qué esperar de cada uno.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>Un puñado de patrones cubre casi todo el cálculo paralelo de datos. El <b>mapa</b> y la <b>plantilla</b> son totalmente paralelos, y lo que los limita es la memoria: el halo reduce las lecturas de 81 a 2,25 por píxel en el filtro con <span class="math">r = 4</span>. La <b>reducción</b> es un árbol de <span class="math">n - 1</span> sumas y profundidad <span class="math">\log n</span>, mientras la operación sea asociativa. El <b>scan</b>, que parecía secuencial, tiene dos algoritmos: Hillis-Steele, de <span class="math">\log n</span> pasos pero <span class="math">n \log n</span> sumas (49 con 16 elementos), y Blelloch, de <span class="math">2 \log n</span> pasos pero solo <span class="math">2(n-1)</span> sumas (30). Con el <i>scan</i> se compacta, se parte y se ordena por base. Las redes de ordenamiento bitónico no dependen de los datos, y por eso encajan en una GPU, pero hacen <span class="math">O(n \log^2 n)</span> comparaciones (80 con 16 elementos). El criterio final es la eficiencia en trabajo: con <span class="math">T_p \le W/p + D</span>, con pocos procesadores no conviene gastar más operaciones que el bucle secuencial para ganar pasos.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>Se reducen 64 números con suma. ¿Cuántas sumas hay en total, cuál es la profundidad y cuántos pasos tarda con 4 procesadores?</summary><p>63 sumas y profundidad 6. Los niveles son 32, 16, 8, 4, 2 y 1 sumas, que con 4 procesadores toman 8, 4, 2, 1, 1 y 1 pasos: 17 pasos, bajo la cota de Brent de 63/4 + 6 = 21,75.</p></details><details><summary>Calcula el <i>scan</i> exclusivo de 2, 5, 1, 3 con el método de Blelloch: la subida, la raíz en cero y la bajada.</summary><p>Subida: 2, 7, 1, 4 y luego 2, 7, 1, 11. Raíz en cero: 2, 7, 1, 0. Bajada con d = 2: 2, 0, 1, 7. Bajada con d = 1: 0, 2, 7, 8. Es el exclusivo: 0, 2, 7, 8.</p></details><details><summary>¿Por qué el <i>scan</i> de Hillis-Steele hace 49 sumas con 16 elementos y el de Blelloch solo 30?</summary><p>Hillis-Steele suma en cada paso casi todos los elementos: 15 + 14 + 12 + 8. Blelloch solo suma los nodos de un árbol: 8 + 4 + 2 + 1 en la subida y otras 15 en la bajada, un trabajo proporcional a n y no a n log n.</p></details><details><summary>Con el arreglo 3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6, ¿qué posición de salida tiene el 8 al compactar los mayores que 3?</summary><p>La posición 4. Antes del 8 hay cuatro elegidos (7, 4, 6 y 5), así que el scan exclusivo de las banderas vale 4 en su posición.</p></details><details><summary>¿Por qué el ordenamiento bitónico sirve en una GPU aunque haga más comparaciones que el <i>merge sort</i>?</summary><p>Porque su secuencia de comparaciones no depende de los datos: no hay saltos, todos los hilos hacen lo mismo a la vez y los accesos a memoria son predecibles.</p></details><details><summary>Un programa suma millones de <code>float</code> en paralelo y da 1.234.567,9 con 4 hilos y 1.234.568,1 con 8. ¿Hay un error?</summary><p>No necesariamente: la suma en punto flotante no es asociativa, y cada número de hilos suma en un orden distinto, con redondeos distintos. Una diferencia en los últimos dígitos es lo esperable; una diferencia grande sí sería una señal de error, por ejemplo una carrera.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es el <i>scan</i> segmentado (<i>segmented scan</i>) y cómo permite hacer muchas reducciones pequeñas a la vez?<small>Pista: busca «segmented scan Blelloch».</small></li><li>¿Cómo se paraleliza una multiplicación de matrices dispersas (con casi todos los elementos en cero)?<small>Pista: busca «sparse matrix vector multiplication SpMV GPU».</small></li><li>¿Qué son las redes de ordenamiento AKS (por Ajtai, Komlós y Szemerédi, 1983) y por qué no se usan en la práctica aunque tengan profundidad <span class="math">O(\log n)</span>?</li><li>¿Qué es el ordenamiento por muestreo (<i>sample sort</i>) y por qué es el preferido para ordenar en muchas máquinas?</li><li>¿Cómo se paraleliza una reducción cuando la operación es asociativa pero no conmutativa, como la concatenación de cadenas?</li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://www.cs.cmu.edu/~blelloch/papers/Ble93.pdf" target="_blank" rel="noopener">Prefix Sums and Their Applications <small>Guy Blelloch, 1990: el <i>scan</i> como primitiva y sus usos, en inglés</small></a><a class="vid" href="https://developer.nvidia.com/gpugems/gpugems3/part-vi-gpu-computing/chapter-39-parallel-prefix-sum-scan-cuda" target="_blank" rel="noopener">Parallel Prefix Sum (Scan) with CUDA <small>el capítulo 39 de GPU Gems 3, con los dos algoritmos en CUDA, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Bitonic_sorter" target="_blank" rel="noopener">Bitonic sorter, en Wikipedia <small>la construcción de la red y sus recuentos, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Prefix_sum" target="_blank" rel="noopener">Prefix sum, en Wikipedia <small>los algoritmos de Hillis-Steele y de Blelloch y sus costos, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="07-lab-1"]');
+  const $=id=>raiz.querySelector('#c07a-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  function dibujar(){
+    const k=+$('n').value,n=Math.pow(2,k),p=Math.pow(2,+$('p').value);
+    $('n-o').textContent=nf(n,0);$('p-o').textContent=nf(p,0);
+    /* niveles del árbol: n/2, n/4, ..., 1 sumas; con p procesadores, un nivel de m sumas tarda ceil(m/p) pasos */
+    const niv=[];let m=n/2,total=0;
+    while(m>=1){const r=Math.ceil(m/p);niv.push({m:m,r:r,ocup:Math.min(m,p)/p});total+=r;m=m/2;}
+    const trabajo=n-1,prof=k,brent=trabajo/p+prof,sec=trabajo;
+    const x0=30,x1=620,y0=20,H=150;
+    let s='<line x1="'+x0+'" y1="'+(y0+H)+'" x2="'+x1+'" y2="'+(y0+H)+'" style="stroke:var(--line)"/>';
+    let x=x0;
+    niv.forEach((v,i)=>{
+      const w=Math.max((x1-x0)*v.r/total,2),h=H*v.ocup;
+      s+='<rect x="'+x+'" y="'+y0+'" width="'+(w-1)+'" height="'+H+'" style="fill:var(--line);opacity:.35"/>';
+      s+='<rect x="'+x+'" y="'+(y0+H-h)+'" width="'+(w-1)+'" height="'+h+'" style="fill:var(--c-tra);opacity:'+(i%2?0.65:0.9)+'"/>';
+      if(w>26)s+='<text x="'+(x+w/2)+'" y="'+(y0+H+16)+'" text-anchor="middle" class="m" style="font-size:10px">'+nf(v.m,0)+'</text>';
+      x+=w;});
+    s+='<text x="'+x0+'" y="'+(y0+H+34)+'" class="m" style="font-size:11px">Sumas de cada nivel (de la primera, con n/2, a la última, con 1). La barra mide '+nf(total,0)+' pasos en total.</text>';
+    s+='<text x="'+x0+'" y="'+(y0+H+52)+'" style="font-size:12px" font-weight="700">'+nf(total,0)+' pasos con '+nf(p,0)+' procesador'+(p>1?'es':'')+' frente a '+nf(sec,0)+' en secuencial</text>';
+    $('svg').innerHTML=s;
+    const acel=sec/total,efic=acel/p;
+    let msg='<b>'+nf(n,0)+' números, '+nf(p,0)+' procesador'+(p>1?'es':'')+'</b>: trabajo '+nf(trabajo,0)+' sumas, profundidad '+k+', paralelismo '+nf(trabajo/prof,1)+'. ';
+    msg+='Se necesitan <b>'+nf(total,0)+' pasos</b> (la cota de Brent, '+nf(trabajo,0)+'/'+nf(p,0)+' + '+k+', da '+nf(brent,2)+'). Aceleración '+nf(acel,2)+', eficiencia '+nf(100*efic,0)+' %. ';
+    if(p>=n/2)msg+='Con n/2 procesadores o más, cada nivel tarda 1 paso y el tiempo es la profundidad: sobran procesadores.';
+    else if(efic>0.9)msg+='Casi todos los procesadores están ocupados: aquí el trabajo, no la profundidad, es el límite.';
+    else msg+='Los últimos niveles tienen menos sumas que procesadores: la profundidad empieza a mandar.';
+    $('out').innerHTML='<span>'+msg+'</span>';
+  }
+  $('n').addEventListener('input',dibujar);$('p').addEventListener('input',dibujar);
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="07-lab-2"]');
+  const $=id=>raiz.querySelector('#c07b-'+id);
+  const N=16,CURSO=[3,1,7,0,4,1,6,3,5,2,8,1,0,4,2,6];
+  let datos=CURSO.slice(),alg='b',paso=0,pasos=[],timer=null;
+  /* Cada paso: valores después, celdas que cambian, flechas [origen,destino], sumas del paso, tipo y texto */
+  function construir(){
+    const P=[];let a=datos.slice();
+    P.push({v:a.slice(),ch:[],fl:[],sumas:0,tipo:'ini',txt:'Entrada: 16 números.'});
+    if(alg==='b'){
+      for(let d=1;d<N;d*=2){const ch=[],fl=[];
+        for(let i=2*d-1;i<N;i+=2*d){a[i]+=a[i-d];ch.push(i);fl.push([i-d,i]);}
+        P.push({v:a.slice(),ch:ch,fl:fl,sumas:ch.length,tipo:'up',txt:'Subida, d = '+d+': cada nodo derecho suma el izquierdo de su par ('+ch.length+' suma'+(ch.length>1?'s':'')+' a la vez). Las posiciones 2d−1, 4d−1… guardan ahora la suma de su subárbol.'});}
+      a[N-1]=0;P.push({v:a.slice(),ch:[N-1],fl:[],sumas:0,tipo:'raiz',txt:'La raíz, que guarda el total, se reemplaza por 0: el elemento neutro de la suma. Empieza la bajada.'});
+      for(let d=N/2;d>=1;d/=2){const ch=[],fl=[];
+        for(let i=2*d-1;i<N;i+=2*d){const t=a[i-d];a[i-d]=a[i];a[i]+=t;ch.push(i-d,i);fl.push([i,i-d],[i-d,i]);}
+        P.push({v:a.slice(),ch:ch,fl:fl,sumas:ch.length/2,tipo:'down',txt:'Bajada, d = '+d+': el hijo izquierdo recibe lo del padre y el derecho recibe padre más izquierdo ('+(ch.length/2)+' suma'+(ch.length>2?'s':'')+' a la vez).'});}
+    }else{
+      for(let d=1;d<N;d*=2){const b=a.slice(),ch=[],fl=[];
+        for(let i=d;i<N;i++){b[i]=a[i]+a[i-d];ch.push(i);fl.push([i-d,i]);}
+        a=b;P.push({v:a.slice(),ch:ch,fl:fl,sumas:N-d,tipo:'up',txt:'Paso con d = '+d+': cada elemento desde el lugar '+d+' suma el que está '+d+' lugares atrás ('+(N-d)+' sumas a la vez). Los primeros '+d+' ya tienen su total.'});}
+    }
+    return P;}
+  function esperado(){const e=[];let s=0;if(alg==='b'){datos.forEach(x=>{e.push(s);s+=x;});}else{datos.forEach(x=>{s+=x;e.push(s);});}return e;}
+  function dibujar(){
+    $('atras').disabled=paso===0;$('sig').disabled=paso===pasos.length-1;
+    raiz.querySelectorAll('[data-alg]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.alg===alg?'true':'false'));
+    const act=pasos[paso],prev=pasos[Math.max(paso-1,0)];
+    const x0=60,cw=36,yA=40,yB=170,h=34;
+    const col=t=>t==='up'?'var(--c-tra)':t==='down'?'var(--c-apl)':t==='raiz'?'var(--c-fis)':'var(--muted)';
+    let s='<text x="8" y="'+(yA+22)+'" class="m" style="font-size:11px">antes</text><text x="8" y="'+(yB+22)+'" class="m" style="font-size:11px">después</text>';
+    for(let i=0;i<N;i++){s+='<text x="'+(x0+i*cw+cw/2-2)+'" y="'+(yA-8)+'" text-anchor="middle" class="m" style="font-size:9px">'+i+'</text>';}
+    act.fl.forEach(f=>{s+='<line x1="'+(x0+f[0]*cw+cw/2-2)+'" y1="'+(yA+h)+'" x2="'+(x0+f[1]*cw+cw/2-2)+'" y2="'+yB+'" style="stroke:'+col(act.tipo)+';stroke-width:1.6;opacity:.8"/>';});
+    for(let i=0;i<N;i++){
+      const ch=act.ch.indexOf(i)>=0;
+      s+='<rect x="'+(x0+i*cw)+'" y="'+yA+'" width="'+(cw-4)+'" height="'+h+'" rx="5" style="fill:var(--card);stroke:var(--line)"/><text x="'+(x0+i*cw+cw/2-2)+'" y="'+(yA+22)+'" text-anchor="middle" style="font-size:13px">'+prev.v[i]+'</text>';
+      s+='<rect x="'+(x0+i*cw)+'" y="'+yB+'" width="'+(cw-4)+'" height="'+h+'" rx="5" style="fill:'+(ch?'var(--paper)':'var(--card)')+';stroke:'+(ch?col(act.tipo):'var(--line)')+';stroke-width:'+(ch?2:1)+'"/><text x="'+(x0+i*cw+cw/2-2)+'" y="'+(yB+22)+'" text-anchor="middle" style="font-size:13px" font-weight="'+(ch?700:400)+'">'+act.v[i]+'</text>';}
+    const fin=paso===pasos.length-1;
+    s+='<text x="'+x0+'" y="'+(yB+h+34)+'" style="font-size:12px" font-weight="700">Paso '+paso+' de '+(pasos.length-1)+(fin?': resultado':'')+'</text>';
+    $('svg').innerHTML=s;
+    let sumas=0;for(let i=0;i<=paso;i++)sumas+=pasos[i].sumas;
+    let m='<b>'+act.txt+'</b> Llevas '+sumas+' suma'+(sumas===1?'':'s')+' en '+paso+' paso'+(paso===1?'':'s')+'.';
+    if(fin){const e=esperado(),ok=e.every((v,i)=>v===act.v[i]);
+      m+=' El resultado '+(ok?'coincide':'NO coincide')+' con el scan '+(alg==='b'?'exclusivo':'inclusivo')+' secuencial, que gasta 15 sumas en 15 pasos. '+(alg==='b'?'Blelloch gastó 30 sumas en 8 pasos: el doble de trabajo, pero un número de sumas que crece como n.':'Hillis-Steele gastó 49 sumas en 4 pasos: menos pasos, pero un trabajo de n·log n que con 1.048.576 elementos sería de casi 20 millones de sumas.');}
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  function parar(){if(timer){clearInterval(timer);timer=null;}$('play').setAttribute('aria-pressed','false');$('play').textContent='Reproducir';}
+  function reiniciar(){parar();pasos=construir();paso=0;dibujar();}
+  $('sig').addEventListener('click',()=>{parar();if(paso<pasos.length-1)paso++;dibujar();});
+  $('atras').addEventListener('click',()=>{parar();if(paso>0)paso--;dibujar();});
+  $('reset').addEventListener('click',reiniciar);
+  $('azar').addEventListener('click',()=>{datos=datos.map(()=>Math.floor(Math.random()*10));reiniciar();});
+  $('play').addEventListener('click',()=>{
+    if(timer){parar();return;}
+    if(paso===pasos.length-1)paso=0;
+    $('play').setAttribute('aria-pressed','true');$('play').textContent='Pausar';dibujar();
+    timer=setInterval(()=>{if(paso<pasos.length-1){paso++;dibujar();}else parar();},1200);});
+  raiz.querySelectorAll('[data-alg]').forEach(b=>b.addEventListener('click',()=>{alg=b.dataset.alg;reiniciar();}));
+  reiniciar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="07-lab-3"]');
+  const $=id=>raiz.querySelector('#c07c-'+id);
+  const CURSO=[3,1,7,0,4,1,6,3,5,2,8,1,0,4,2,6];
+  let N=16,entrada=CURSO.slice(),etapas=[],estados=[];
+  function azar(n){const a=[];for(let i=0;i<n;i++)a.push(Math.floor(Math.random()*10));return a;}
+  function preparar(){
+    etapas=[];
+    for(let k=2;k<=N;k*=2)for(let j=k/2;j>=1;j/=2)etapas.push({k:k,j:j});
+    estados=[entrada.slice()];
+    let a=entrada.slice();
+    etapas.forEach(e=>{const sw=[],comp=[];
+      for(let i=0;i<N;i++){const l=i^e.j;if(l>i){const up=(i&e.k)===0;comp.push({i:i,l:l,up:up});if((a[i]>a[l])===up&&a[i]!==a[l]){const t=a[i];a[i]=a[l];a[l]=t;sw.push(i);}}}
+      e.comp=comp;e.sw=sw;estados.push(a.slice());});
+    const r=$('e');r.max=etapas.length;if(+r.value>etapas.length)r.value=etapas.length;
+  }
+  function dibujar(){
+    const t=+$('e').value;$('e-o').textContent=t+' de '+etapas.length;
+    const W=660,x0=64,dy=N===32?11:(N===16?20:34),y0=20,H=y0+(N-1)*dy+24;
+    const svg=$('svg');svg.setAttribute('viewBox','0 0 '+W+' '+(H+20));
+    const dx=(W-x0-20)/(etapas.length+0.5);
+    let s='';
+    for(let i=0;i<N;i++){s+='<line x1="'+(x0-8)+'" y1="'+(y0+i*dy)+'" x2="'+(W-14)+'" y2="'+(y0+i*dy)+'" style="stroke:var(--line)"/>';}
+    for(let e=0;e<etapas.length;e++){
+      const x=x0+(e+1)*dx-dx/2,act=e===t-1;
+      etapas[e].comp.forEach(c=>{
+        const sw=etapas[e].sw.indexOf(c.i)>=0;
+        const col=sw&&e<t?'var(--c-fis)':(c.up?'var(--c-tra)':'var(--c-apl)');
+        s+='<line x1="'+x+'" y1="'+(y0+c.i*dy)+'" x2="'+x+'" y2="'+(y0+c.l*dy)+'" style="stroke:'+col+';stroke-width:'+(act?3.4:1.6)+';opacity:'+(act?1:(e<t?0.55:0.25))+'"/>';
+        s+='<circle cx="'+x+'" cy="'+(y0+c.i*dy)+'" r="'+(act?3.6:2.4)+'" style="fill:'+col+';opacity:'+(e<t?1:0.4)+'"/><circle cx="'+x+'" cy="'+(y0+c.l*dy)+'" r="'+(act?3.6:2.4)+'" style="fill:'+col+';opacity:'+(e<t?1:0.4)+'"/>';});
+    }
+    const fs=N===32?9:12;
+    for(let i=0;i<N;i++){
+      s+='<text x="'+(x0-14)+'" y="'+(y0+i*dy+fs/3)+'" text-anchor="end" class="m" style="font-size:'+fs+'px">'+estados[0][i]+'</text>';
+      s+='<text x="'+(W-8)+'" y="'+(y0+i*dy+fs/3)+'" text-anchor="end" style="font-size:'+fs+'px" font-weight="700">'+estados[t][i]+'</text>';
+    }
+    s+='<text x="'+(x0-14)+'" y="'+(y0-8)+'" text-anchor="end" class="m" style="font-size:10px">entrada</text><text x="'+(W-8)+'" y="'+(y0-8)+'" text-anchor="end" style="font-size:10px" font-weight="700">tras la etapa '+t+'</text>';
+    $('svg').innerHTML=s;
+    const comps=t*N/2;
+    let m;
+    if(t===0)m='<b>Entrada sin ordenar</b>, '+N+' valores. La red tiene '+etapas.length+' etapas de '+(N/2)+' comparadores cada una ('+(etapas.length*N/2)+' comparaciones en total). Mueve la barra de etapas o pulsa «Siguiente etapa».';
+    else{const e=etapas[t-1];
+      m='<b>Etapa '+t+' de '+etapas.length+'</b>: mezcla bitónica de bloques de '+e.k+', comparadores a distancia '+e.j+'. Los '+(N/2)+' comparadores trabajan a la vez y '+e.sw.length+' intercambiaron. Van '+comps+' comparaciones en '+t+' etapa'+(t>1?'s':'')+'; un solo comparador tardaría '+comps+' pasos.';
+      if(t===etapas.length){const ok=estados[t].every((v,i)=>i===0||estados[t][i-1]<=v);m+=' El arreglo '+(ok?'quedó ordenado':'NO quedó ordenado')+'.';}}
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  function reiniciar(a){entrada=a;preparar();$('e').value=0;dibujar();}
+  $('n').addEventListener('change',()=>{N=+$('n').value;entrada=N===16?CURSO.slice():azar(N);preparar();$('e').value=0;dibujar();});
+  $('e').addEventListener('input',dibujar);
+  $('sig').addEventListener('click',()=>{const r=$('e');if(+r.value<etapas.length)r.value=+r.value+1;else r.value=0;dibujar();});
+  $('curso').addEventListener('click',()=>{if(N!==16){N=16;$('n').value='16';}reiniciar(CURSO.slice());});
+  $('azar').addEventListener('click',()=>reiniciar(azar(N)));
+  preparar();dibujar();
+})();
+</script>
+</body>
+</html>

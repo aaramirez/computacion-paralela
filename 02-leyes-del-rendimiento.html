@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Leyes del rendimiento · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="leyes-del-rendimiento">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 02 DE 12</span><h1>Amdahl, Gustafson y el modelo de trabajo y profundidad</h1><p class="lede">Con 8 procesadores, un programa no suele ir 8 veces más rápido, y con 1.000, casi nunca 1.000. Este capítulo da las herramientas para saber cuánto se puede esperar y por qué: la aceleración y la eficiencia, la ley de Amdahl, que fija un techo por la parte que no se paraleliza, la de Gustafson, que cambia la pregunta, y el modelo de trabajo y profundidad con el teorema de Brent, que dice cuánto paralelismo tiene un cálculo antes de escribir una sola línea. Todo se compara con una curva medida en el filtro de desenfoque.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>Aceleración y eficiencia</h2><div class="prose"><p>El capítulo 1 dejó dos programas que con un hilo rinden cerca de 1 GFLOP (<i>giga floating-point operations</i>, FLOP) por segundo. Antes de repartirlos entre procesadores conviene saber qué ganancia esperar, y para eso hacen falta dos medidas. Sea <span class="math">T_1</span> el tiempo del programa con un procesador y <span class="math">T_P</span> el tiempo con <span class="math">P</span> procesadores. La <b>aceleración</b> (<i>speedup</i>) y la <b>eficiencia</b> (<i>efficiency</i>) son</p><div class="math-display">S_P = \frac{T_1}{T_P} \qquad\qquad E_P = \frac{S_P}{P}</div><p>La aceleración dice cuántas veces más rápido va el programa. La eficiencia dice qué fracción del ideal se logró: con <span class="math">E = 1</span> cada procesador aporta todo su trabajo, y con <span class="math">E = 0{,}5</span> la mitad se pierde en esperas y repartos. El caso ideal es <span class="math">S_P = P</span>, la <b>aceleración lineal</b> (<i>linear speedup</i>).</p><p>El equipo de referencia lo muestra con el filtro de desenfoque. Se midió una versión del filtro con hilos <b>POSIX</b> (<i>Portable Operating System Interface</i>, la interfaz estándar de los sistemas tipo Unix, que también existe en Windows) que reparte las filas de la foto en franjas, una por hilo. Con un hilo tarda 126,5 ms. Es otra versión del filtro, con franjas de filas e hilos POSIX, y no la de <code>desenfocar</code> del capítulo 1, que tarda 160 ms; por eso las aceleraciones se miden contra 126,5 ms:</p><div class="tbl"><table><thead><tr><th>Hilos P</th><th>1</th><th>2</th><th>3</th><th>4</th><th>6</th><th>8</th></tr></thead><tbody><tr><td>Tiempo (ms)</td><td>126,5</td><td>65,0</td><td>43,3</td><td>35,6</td><td>29,0</td><td>22,8</td></tr><tr><td>Aceleración S</td><td>1,00</td><td>1,95</td><td>2,92</td><td>3,55</td><td>4,36</td><td>5,55</td></tr><tr><td>Eficiencia E</td><td>100 %</td><td>97 %</td><td>97 %</td><td>89 %</td><td>73 %</td><td>69 %</td></tr></tbody></table></div><p>La aceleración casi es lineal con 2 y 3 hilos y se va quedando atrás. Con 8 hilos es 5,55, no 8. Pero ojo con las dos mitades de la tabla: el procesador tiene 4 núcleos, y los hilos 5 a 8 son los de la <b>multihilo simultánea</b> (<i>Simultaneous Multithreading</i>, SMT): dos hilos comparten las unidades de un mismo núcleo. Pasar de 4 a 8 hilos no duplica el hardware, y que dé un 56 % más de aceleración (3,55 a 5,55) es una ganancia que el SMT regala porque un hilo aprovecha los huecos del otro.</p><p>Dos precauciones al calcular <span class="math">S_P</span>. Primero, <span class="math">T_1</span> debería ser el tiempo del <b>mejor programa secuencial</b>, no el del programa paralelo corrido con un hilo: el segundo arrastra costos de repartir el trabajo y deja la aceleración más bonita de lo que es. La aceleración medida contra el mejor programa secuencial se llama absoluta, y medida contra el programa paralelo con un hilo, relativa: la tabla de arriba es relativa. Segundo, la aceleración puede pasar de <span class="math">P</span>, la <b>aceleración superlineal</b> (<i>superlinear speedup</i>), y sin trampa: al repartir los datos entre más procesadores, el trozo de cada uno cabe en su caché (<i>cache</i>, la memoria pequeña y rápida entre el núcleo y la memoria principal), y los accesos que antes iban a la memoria principal se vuelven aciertos. Es un efecto de memoria, no de aritmética, y se estudia en el capítulo 3.</p></div></section>
+<section><h2>La ley de Amdahl y su demostración: la parte secuencial pone el techo</h2><div class="analogia"><b>Imagínalo así</b><p>Preparar una cena para cien invitados. Comprar los ingredientes lleva una hora y lo hace una sola persona, y cocinar todo son nueve horas de trabajo de cocina: diez horas en total. Con diez cocineros, la cocina baja de nueve horas a 54 minutos y la cena completa tarda 1 hora y 54 minutos: 5,3 veces menos, no 10. Con cien cocineros, la cocina baja a 5,4 minutos y la cena tarda 1 hora y 5 minutos: unas 9 veces menos. Aunque contrates a mil, no baja de una hora. Lo que no se reparte fija el mínimo.</p></div><div class="prose"><p>Gene Amdahl lo dijo en 1967, y su razonamiento sigue siendo el primer filtro de cualquier idea de paralelización. Sea <span class="math">s</span> la <b>fracción secuencial</b> (<i>serial fraction</i>): la parte del tiempo del programa de un solo procesador que no se puede repartir. Para la foto del curso, leer el archivo y escribir el resultado, un 10 % del tiempo: <span class="math">s = 0{,}1</span>. El resto, <span class="math">1 - s</span>, se reparte sin pérdidas entre los <span class="math">P</span> procesadores. El tiempo con <span class="math">P</span> procesadores es</p><div class="math-display">T_P = s\,T_1 + \frac{(1 - s)\,T_1}{P}</div><p>y la aceleración, dividiendo <span class="math">T_1</span> entre ese tiempo, es la <b>ley de Amdahl</b> (<i>Amdahl's law</i>):</p><div class="math-display">S_P = \frac{1}{s + \dfrac{1 - s}{P}}</div><div class="math-display">\lim_{P \to \infty} S_P = \frac{1}{s}</div><p>Esa es toda la demostración: dos términos y un límite. Con <span class="math">s = 0{,}1</span>:</p><div class="tbl"><table><thead><tr><th>P</th><th>2</th><th>4</th><th>8</th><th>16</th><th>64</th><th>1.024</th><th>∞</th></tr></thead><tbody><tr><td>S de Amdahl</td><td>1,82</td><td>3,08</td><td>4,71</td><td>6,40</td><td>8,77</td><td>9,91</td><td>10</td></tr></tbody></table></div><p>Con 8 procesadores se logra menos de 5 veces, con 64, menos de 9, y con 1.024, menos de 10: el techo es <span class="math">1/s = 10</span>. Si <span class="math">s = 0{,}01</span>, el techo es 100; si <span class="math">s = 0{,}5</span>, es 2. La ley se lee al revés como una receta: antes de comprar más procesadores, mira qué fracción del programa no se reparte. Una fracción secuencial del 1 % ya limita a 100 veces, por grande que sea la máquina.</p></div><figure class="fig fig-comparacion" id="02-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 420" style="min-width:720px" role="img" aria-label="Demostración gráfica de la ley de Amdahl con fracción secuencial 0,1. El tiempo total se normaliza a 1 con un procesador y se descompone en una parte secuencial de 0,1 y una parte paralela de 0,9 dividida entre P. Con 1, 2, 4, 8 y 16 procesadores el tiempo es 1, 0,55, 0,325, 0,2125 y 0,15625, y la aceleración 1,00, 1,82, 3,08, 4,71 y 6,40. Con infinitos procesadores el tiempo no baja de 0,1 y la aceleración es 10." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">LA LEY DE AMDAHL: EL TIEMPO CON P PROCESADORES, s = 0,1</text>
+<text x="20" y="46" class="t t-b t-mono t-s">T(P) = s·T₁ + (1 − s)·T₁ / P</text>
+<text x="20" y="62" class="t t-b t-mono t-s">S(P) = T₁ / T(P) = 1 / ( s + (1 − s) / P )        S(∞) = 1 / s</text>
+<text x="158" y="106" class="t t-s t-b" text-anchor="end">P = 1</text>
+<rect x="170" y="88" width="52" height="28" rx="2" class="c-apl"/>
+<rect x="222" y="88" width="468" height="28" rx="2" class="c-tra"/>
+<text x="700" y="107" class="t t-s">T = 1   ·   S = 1,00</text>
+<text x="158" y="152" class="t t-s t-b" text-anchor="end">P = 2</text>
+<rect x="170" y="134" width="52" height="28" rx="2" class="c-apl"/>
+<rect x="222" y="134" width="234" height="28" rx="2" class="c-tra"/>
+<text x="466" y="153" class="t t-s">T = 0,55   ·   S = 1,82</text>
+<text x="158" y="198" class="t t-s t-b" text-anchor="end">P = 4</text>
+<rect x="170" y="180" width="52" height="28" rx="2" class="c-apl"/>
+<rect x="222" y="180" width="117" height="28" rx="2" class="c-tra"/>
+<text x="349" y="199" class="t t-s">T = 0,325   ·   S = 3,08</text>
+<text x="158" y="244" class="t t-s t-b" text-anchor="end">P = 8</text>
+<rect x="170" y="226" width="52" height="28" rx="2" class="c-apl"/>
+<rect x="222" y="226" width="58.5" height="28" rx="2" class="c-tra"/>
+<text x="290.5" y="245" class="t t-s">T = 0,2125   ·   S = 4,71</text>
+<text x="158" y="290" class="t t-s t-b" text-anchor="end">P = 16</text>
+<rect x="170" y="272" width="52" height="28" rx="2" class="c-apl"/>
+<rect x="222" y="272" width="29.25" height="28" rx="2" class="c-tra"/>
+<text x="261.25" y="291" class="t t-s">T = 0,1562   ·   S = 6,40</text>
+<text x="158" y="336" class="t t-s t-b" text-anchor="end">P = ∞</text>
+<rect x="170" y="318" width="52" height="28" rx="2" class="c-apl"/>
+<text x="232" y="337" class="t t-s">T = 0,1   ·   S = 10,00</text>
+<path d="M222 74L222 350" class="ln ln-d"/>
+<rect x="170" y="372" width="14" height="14" rx="2" class="c-apl"/>
+<text x="190" y="384" class="t t-s">parte secuencial: 0,1, no cambia</text>
+<rect x="430" y="372" width="14" height="14" rx="2" class="c-tra"/>
+<text x="450" y="384" class="t t-s">parte paralela: 0,9 / P</text>
+<text x="20" y="408" class="t t-s t-m">Aunque la parte paralela tarde cero, queda la secuencial: con s = 0,1 nunca se pasa de 10 veces.</text>
+</svg></div><figcaption><b>La ley de Amdahl, vista como tiempo.</b> El tiempo del programa con un procesador se normaliza a 1 y se descompone en la parte secuencial, 0,1 (rosa), y la parte paralela, 0,9 (morado), dividida entre <span class="math">P</span>. Con 1, 2, 4, 8 y 16 procesadores el tiempo es 1, 0,55, 0,325, 0,2125 y 0,15625, y la aceleración 1,00, 1,82, 3,08, 4,71 y 6,40. Con infinitos procesadores, la parte morada desaparece pero la rosa queda: el tiempo no baja de 0,1 y la aceleración no pasa de 10.</figcaption></figure><div class="prose"><p>Dos suposiciones hacen que Amdahl sea una cota optimista. Supone que la parte paralela se reparte perfectamente, sin costos de coordinar, y supone que el tamaño del problema es fijo. La segunda es la que cuestiona Gustafson en la sección siguiente, y la primera se ve en la última sección del capítulo.</p><p>La ley también se puede usar al revés, con un programa medido. La <b>métrica de Karp y Flatt</b> (<i>Karp-Flatt metric</i>, 1990) despeja la fracción secuencial que explicaría una aceleración medida <span class="math">S</span> con <span class="math">P</span> procesadores:</p><div class="math-display">e = \frac{\dfrac{1}{S} - \dfrac{1}{P}}{1 - \dfrac{1}{P}}</div><p>Con la tabla del filtro: <span class="math">e</span> vale 2,8 % con 2 hilos, 4,2 % con 4 y 6,3 % con 8. Si fuera una parte secuencial pura, <span class="math">e</span> sería la misma con cualquier <span class="math">P</span>; que crezca dice que, además de la parte secuencial, hay costos que crecen con el número de hilos: más coordinación, memoria compartida por más hilos y, con 8, el SMT. Es un diagnóstico: un <span class="math">e</span> constante apunta a una parte secuencial y un <span class="math">e</span> creciente, a costos de paralelización.</p><p>Una nota sobre la figura de más abajo. La curva medida del filtro queda por encima de la de Amdahl con <span class="math">s = 0{,}1</span>: con 8 hilos acelera 5,55, y Amdahl con 10 % daría 4,71. No hay contradicción: la fracción secuencial real del filtro es de solo el 3 al 6 %, no el 10 % del ejemplo, porque el filtro no lee ni escribe archivos. El 10 % es el ejemplo de una aplicación que sí lo hace.</p></div><figure class="fig fig-comparacion" id="02-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:740px" role="img" aria-label="Gráfica de la aceleración medida del filtro de desenfoque con hilos POSIX en el equipo de referencia, un Core i7-6700 de 4 núcleos y 8 hilos. Con 1, 2, 3, 4, 6 y 8 hilos la aceleración es 1,00, 1,95, 2,92, 3,55, 4,36 y 5,55, y la eficiencia 100, 97, 97, 89, 73 y 69 por ciento. La recta ideal sube hasta 8. Más allá de 4 hilos, los hilos comparten núcleo por SMT. También se dibuja la curva de Amdahl con fracción secuencial 0,1, que queda por debajo de las mediciones." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">ACELERACIÓN MEDIDA DEL FILTRO CON HILOS POSIX (EQUIPO DE REFERENCIA, i7-6700, 4 NÚCLEOS Y 8 HILOS)</text>
+<rect x="281.76" y="50" width="238.24" height="270" rx="0" class="caja" style="opacity:.5"/>
+<text x="400.88" y="292" class="t t-s t-m" text-anchor="middle">hilos 5 a 8: SMT,</text>
+<text x="400.88" y="306" class="t t-s t-m" text-anchor="middle">comparten núcleo</text>
+<path d="M70 320L520 320" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="324" class="t t-s t-m" text-anchor="end">0</text>
+<path d="M70 290L520 290" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="294" class="t t-s t-m" text-anchor="end">1</text>
+<path d="M70 260L520 260" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="264" class="t t-s t-m" text-anchor="end">2</text>
+<path d="M70 230L520 230" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="234" class="t t-s t-m" text-anchor="end">3</text>
+<path d="M70 200L520 200" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="204" class="t t-s t-m" text-anchor="end">4</text>
+<path d="M70 170L520 170" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="174" class="t t-s t-m" text-anchor="end">5</text>
+<path d="M70 140L520 140" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="144" class="t t-s t-m" text-anchor="end">6</text>
+<path d="M70 110L520 110" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="114" class="t t-s t-m" text-anchor="end">7</text>
+<path d="M70 80L520 80" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="84" class="t t-s t-m" text-anchor="end">8</text>
+<path d="M70 50L520 50" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="62" y="54" class="t t-s t-m" text-anchor="end">9</text>
+<text x="122.94" y="338" class="t t-s t-m" text-anchor="middle">1</text>
+<text x="175.88" y="338" class="t t-s t-m" text-anchor="middle">2</text>
+<text x="228.82" y="338" class="t t-s t-m" text-anchor="middle">3</text>
+<text x="281.76" y="338" class="t t-s t-m" text-anchor="middle">4</text>
+<text x="334.71" y="338" class="t t-s t-m" text-anchor="middle">5</text>
+<text x="387.65" y="338" class="t t-s t-m" text-anchor="middle">6</text>
+<text x="440.59" y="338" class="t t-s t-m" text-anchor="middle">7</text>
+<text x="493.53" y="338" class="t t-s t-m" text-anchor="middle">8</text>
+<path d="M70 320L520 320" class="ln"/>
+<path d="M70 50L70 320" class="ln"/>
+<text x="295" y="358" class="t t-s" text-anchor="middle">hilos (P)</text>
+<text x="26" y="185" class="t t-s" text-anchor="middle" transform="rotate(-90 26 185.0)">aceleración</text>
+<path d="M122.94 290L493.53 80" class="ln ln-d" style="stroke-width:1.6"/>
+<text x="487.53" y="72" class="t t-s t-m" text-anchor="end">ideal: S = P</text>
+<path d="M122.94 290 L136.18 283.41 L149.41 277.14 L162.65 271.16 L175.88 265.45 L189.12 260 L202.35 254.78 L215.59 249.79 L228.82 245 L242.06 240.41 L255.29 236 L268.53 231.76 L281.76 227.69 L295 223.77 L308.24 220 L321.47 216.36 L334.71 212.86 L347.94 209.47 L361.18 206.21 L374.41 203.05 L387.65 200 L400.88 197.05 L414.12 194.19 L427.35 191.43 L440.59 188.75 L453.82 186.15 L467.06 183.64 L480.29 181.19 L493.53 178.82" class="ln s-fis" style="stroke-width:2"/>
+<text x="487.53" y="210.82" class="t t-s k-fis" text-anchor="end">Amdahl con s = 0,1</text>
+<path d="M122.94 290 L175.88 261.62 L228.82 232.36 L281.76 213.4 L387.65 189.14 L493.53 153.55" class="ln s-tra" style="stroke-width:2"/>
+<circle cx="122.94" cy="290" r="5" class="c-tra"/>
+<circle cx="175.88" cy="261.62" r="5" class="c-tra"/>
+<circle cx="228.82" cy="232.36" r="5" class="c-tra"/>
+<circle cx="281.76" cy="213.4" r="5" class="c-tra"/>
+<circle cx="387.65" cy="189.14" r="5" class="c-tra"/>
+<circle cx="493.53" cy="153.55" r="5" class="c-tra"/>
+<text x="501.53" y="157.55" class="t t-s t-b k-tra">5,55</text>
+<text x="275.76" y="201.4" class="t t-s t-b k-tra" text-anchor="end">3,55</text>
+<rect x="70" y="372" width="14" height="4" rx="0" class="c-tra"/>
+<text x="90" y="378" class="t t-s">medido</text>
+<rect x="160" y="372" width="14" height="4" rx="0" class="c-fis"/>
+<text x="180" y="378" class="t t-s">Amdahl, s = 0,1</text>
+<text x="560" y="62" class="t t-s t-b">P</text>
+<text x="650" y="62" class="t t-s t-b" text-anchor="end">tiempo</text>
+<text x="700" y="62" class="t t-s t-b" text-anchor="end">S</text>
+<text x="750" y="62" class="t t-s t-b" text-anchor="end">E</text>
+<text x="840" y="62" class="t t-s t-b" text-anchor="end">Karp-Flatt</text>
+<rect x="550" y="69" width="300" height="26" rx="0" class="caja" style="opacity:.35;stroke:none"/>
+<text x="560" y="86" class="t t-s">1</text>
+<text x="650" y="86" class="t t-s" text-anchor="end">126,5 ms</text>
+<text x="700" y="86" class="t t-s t-b" text-anchor="end">1,00</text>
+<text x="750" y="86" class="t t-s" text-anchor="end">100 %</text>
+<text x="840" y="86" class="t t-s" text-anchor="end"></text>
+<rect x="550" y="99" width="300" height="26" rx="0" class="c-tra" style="opacity:.35;stroke:none"/>
+<text x="560" y="116" class="t t-s">2</text>
+<text x="650" y="116" class="t t-s" text-anchor="end">65,0 ms</text>
+<text x="700" y="116" class="t t-s t-b" text-anchor="end">1,95</text>
+<text x="750" y="116" class="t t-s" text-anchor="end">97 %</text>
+<text x="840" y="116" class="t t-s" text-anchor="end">2,8 %</text>
+<rect x="550" y="129" width="300" height="26" rx="0" class="caja" style="opacity:.35;stroke:none"/>
+<text x="560" y="146" class="t t-s">3</text>
+<text x="650" y="146" class="t t-s" text-anchor="end">43,3 ms</text>
+<text x="700" y="146" class="t t-s t-b" text-anchor="end">2,92</text>
+<text x="750" y="146" class="t t-s" text-anchor="end">97 %</text>
+<text x="840" y="146" class="t t-s" text-anchor="end">1,3 %</text>
+<rect x="550" y="159" width="300" height="26" rx="0" class="c-tra" style="opacity:.35;stroke:none"/>
+<text x="560" y="176" class="t t-s">4</text>
+<text x="650" y="176" class="t t-s" text-anchor="end">35,6 ms</text>
+<text x="700" y="176" class="t t-s t-b" text-anchor="end">3,55</text>
+<text x="750" y="176" class="t t-s" text-anchor="end">89 %</text>
+<text x="840" y="176" class="t t-s" text-anchor="end">4,2 %</text>
+<rect x="550" y="189" width="300" height="26" rx="0" class="caja" style="opacity:.35;stroke:none"/>
+<text x="560" y="206" class="t t-s">6</text>
+<text x="650" y="206" class="t t-s" text-anchor="end">29,0 ms</text>
+<text x="700" y="206" class="t t-s t-b" text-anchor="end">4,36</text>
+<text x="750" y="206" class="t t-s" text-anchor="end">73 %</text>
+<text x="840" y="206" class="t t-s" text-anchor="end">7,5 %</text>
+<rect x="550" y="219" width="300" height="26" rx="0" class="c-tra" style="opacity:.35;stroke:none"/>
+<text x="560" y="236" class="t t-s">8</text>
+<text x="650" y="236" class="t t-s" text-anchor="end">22,8 ms</text>
+<text x="700" y="236" class="t t-s t-b" text-anchor="end">5,55</text>
+<text x="750" y="236" class="t t-s" text-anchor="end">69 %</text>
+<text x="840" y="236" class="t t-s" text-anchor="end">6,3 %</text>
+<text x="560" y="290" class="t t-s">S = T₁ / T_P  ,  E = S / P</text>
+<text x="560" y="306" class="t t-s">Karp-Flatt: fracción secuencial</text>
+<text x="560" y="322" class="t t-s">aparente, medida con cada punto.</text>
+<text x="20" y="440" class="t t-s t-m">T₁ = 126,5 ms es el tiempo de la versión con hilos POSIX con un solo hilo. Mejor de 5 mediciones, Clang 20 -O2, Windows 10.</text>
+<text x="20" y="458" class="t t-s t-m">La curva medida queda por encima de la de Amdahl con s = 0,1: la parte secuencial real del filtro es de solo el 3 al 6 %.</text>
+</svg></div><figcaption><b>Aceleración medida del filtro con hilos POSIX en el equipo de referencia</b> (Core i7-6700: 4 núcleos y 8 hilos; mejor de 5 mediciones, Clang 20 con <code>-O2</code>, Windows 10). La recta punteada es el ideal, <span class="math">S = P</span>; la curva naranja, la ley de Amdahl con <span class="math">s = 0{,}1</span>; los puntos morados, lo medido: 1,95 con 2 hilos, 3,55 con 4 y 5,55 con 8. La franja gris marca los hilos 5 a 8, que comparten núcleo. A la derecha, la tabla con el tiempo, la aceleración, la eficiencia y la métrica de Karp y Flatt de cada punto.</figcaption></figure><div class="lab" id="02-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Amdahl y Gustafson lado a lado: mueve la fracción secuencial y el número de procesadores, y mira las dos curvas</h3></div><p class="hint">Pon <span class="math">s = 0{,}10</span> y <span class="math">P = 8</span>: Amdahl da 4,71 y Gustafson, 7,30. Sube <span class="math">P</span> hasta 1.024: Amdahl se estanca en 9,91 y Gustafson llega a 921,70. Baja <span class="math">s</span> a 0,01 y mira cuánto sube el techo. Activa «Ver las mediciones del filtro» para comparar con la curva real, y sube el costo de coordinar para ver cómo, pasado cierto punto, más procesadores hacen el programa más lento.</p><style>
+[id="02-lab-1"] .p02a-svg{width:100%;height:auto;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+[id="02-lab-1"] .p02a-svg text{font-family:var(--f-display);fill:var(--muted);font-size:11px}
+[id="02-lab-1"] .p02a-svg text.p02a-b{fill:var(--ink);font-weight:700}
+[id="02-lab-1"] .p02a-sw{display:inline-block;width:12px;height:3px;margin-right:6px;vertical-align:3px}
+</style>
+<div class="ctls">
+  <label class="ctl">Fracción secuencial (s) <output id="p02a-s-o">0,10</output><input id="p02a-s" type="range" min="0" max="0.5" step="0.01" value="0.1"></label>
+  <label class="ctl">Procesadores (P) <output id="p02a-p-o">8</output><input id="p02a-p" type="range" min="0" max="10" step="1" value="3"></label>
+  <label class="ctl">Costo de coordinar, % del tiempo por procesador extra <output id="p02a-c-o">0,00 %</output><input id="p02a-c" type="range" min="0" max="1" step="0.01" value="0"></label>
+</div>
+<div class="btns" role="group" aria-label="Opciones de la gráfica">
+  <button type="button" id="p02a-log" aria-pressed="true">Aceleración en escala logarítmica</button>
+  <button type="button" id="p02a-lin" aria-pressed="false">Aceleración en escala lineal</button>
+  <button type="button" id="p02a-med" aria-pressed="false">Ver las mediciones del filtro</button>
+</div>
+<svg class="p02a-svg" id="p02a-svg" viewBox="0 0 640 320" role="img" aria-label="Aceleración frente al número de procesadores, de 1 a 1.024, con la recta ideal, la curva de Amdahl, la de Gustafson y, si se pide, las mediciones del filtro con hilos POSIX"></svg>
+<div class="legend">
+  <span><i class="p02a-sw" style="background:var(--muted)"></i>ideal, S = P</span>
+  <span><i class="p02a-sw" style="background:var(--c-fis)"></i>Amdahl (el problema no cambia)</span>
+  <span><i class="p02a-sw" style="background:var(--c-enl)"></i>Gustafson (el problema crece con P)</span>
+  <span><i class="p02a-sw" style="background:var(--c-apl)"></i>Amdahl con costo de coordinar</span>
+  <span><i class="p02a-sw" style="background:var(--c-tra)"></i>medido: el filtro</span>
+</div>
+<div class="readout texto" id="p02a-out" aria-live="polite"></div>
+<p class="hint">Amdahl: S = 1 / (s + (1 − s)/P). Gustafson: S = s + (1 − s)·P, con s medida sobre la ejecución en paralelo. Con costo de coordinar c: S = 1 / (s + (1 − s)/P + c·(P − 1)). Las mediciones son las del filtro con hilos POSIX en un Core i7-6700 (4 núcleos y 8 hilos): los hilos 5 a 8 comparten núcleo.</p></div></section>
+<section><h2>La ley de Gustafson: con más procesadores se resuelven problemas más grandes</h2><div class="prose"><p>En 1988, John Gustafson, que trabajaba en los laboratorios Sandia, hizo notar algo que el argumento de Amdahl esconde. Con una máquina de 1.024 procesadores habían logrado aceleraciones de más de 1.000 en problemas reales, cuando Amdahl parecía prohibirlas. La clave es que nadie compra 1.024 procesadores para resolver el mismo problema pequeño de siempre: se compra para resolver uno mayor. Cuando el problema crece, la parte paralela crece y la parte secuencial casi no.</p><p>La <b>ley de Gustafson</b> (<i>Gustafson's law</i>) cambia el punto de vista: se fija el <b>tiempo</b> y se pregunta cuánto más grande puede ser el problema. Sea <span class="math">s'</span> la fracción del tiempo de la ejecución en paralelo que se gasta en la parte secuencial, y <span class="math">1 - s'</span> la que se gasta en la parte paralela, con <span class="math">P</span> procesadores. Un solo procesador tendría que hacer él solo toda la parte paralela, <span class="math">P</span> veces más trabajo, así que tardaría <span class="math">s' + (1 - s')P</span> en la misma unidad de tiempo, la de la ejecución paralela. La aceleración escalada (<i>scaled speedup</i>) es</p><div class="math-display">S_P = s' + (1 - s')\,P</div><p>una recta de pendiente <span class="math">1 - s'</span>. Con <span class="math">s' = 0{,}1</span>:</p><div class="tbl"><table><thead><tr><th>P</th><th>2</th><th>4</th><th>8</th><th>16</th><th>64</th><th>1.024</th></tr></thead><tbody><tr><td>S de Gustafson</td><td>1,90</td><td>3,70</td><td>7,30</td><td>14,50</td><td>57,70</td><td>921,70</td></tr></tbody></table></div></div><figure class="fig fig-esquema" id="02-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 500" style="min-width:720px" role="img" aria-label="Ley de Gustafson con fracción secuencial 0,1 medida sobre la ejecución en paralelo. El tiempo de la ejecución paralela se mantiene en 1: 0,1 de parte secuencial y 0,9 de parte paralela. Con P procesadores el problema crece, y cada procesador hace su trozo de 0,9. Con 1, 4 y 8 procesadores el trabajo total es 1, 3,7 y 7,3 veces el original, y esa es la aceleración escalada. Los procesadores esperan durante la parte secuencial." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">LA LEY DE GUSTAFSON: EL TIEMPO SE MANTIENE Y EL PROBLEMA CRECE (s = 0,1)</text>
+<text x="20" y="52" class="t t-b t-mono t-s">S_escalada(P) = s + (1 − s)·P          con s medida sobre la ejecución en paralelo</text>
+<text x="118" y="108" class="t t-s t-b" text-anchor="end">P = 1</text>
+<rect x="130" y="90" width="43" height="14" rx="2" class="c-apl"/>
+<rect x="173" y="90" width="387" height="14" rx="2" class="c-tra"/>
+<text x="574" y="102" class="t t-s">trabajo total: 1,00 veces el original</text>
+<text x="574" y="118" class="t t-s t-b">S escalada = 1,00</text>
+<text x="118" y="176" class="t t-s t-b" text-anchor="end">P = 4</text>
+<rect x="130" y="158" width="43" height="14" rx="2" class="c-apl"/>
+<rect x="173" y="158" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="175" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="175" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="192" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="192" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="209" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="209" width="387" height="14" rx="2" class="c-tra"/>
+<text x="574" y="170" class="t t-s">trabajo total: 3,70 veces el original</text>
+<text x="574" y="186" class="t t-s t-b">S escalada = 3,70</text>
+<text x="118" y="272" class="t t-s t-b" text-anchor="end">P = 8</text>
+<rect x="130" y="254" width="43" height="14" rx="2" class="c-apl"/>
+<rect x="173" y="254" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="271" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="271" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="288" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="288" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="305" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="305" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="322" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="322" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="339" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="339" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="356" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="356" width="387" height="14" rx="2" class="c-tra"/>
+<rect x="130" y="373" width="43" height="14" rx="2" class="caja" style="stroke-dasharray:3 3;opacity:.6"/>
+<rect x="173" y="373" width="387" height="14" rx="2" class="c-tra"/>
+<text x="574" y="266" class="t t-s">trabajo total: 7,30 veces el original</text>
+<text x="574" y="282" class="t t-s t-b">S escalada = 7,30</text>
+<path d="M173 82L173 404" class="ln ln-d"/>
+<path d="M560 82L560 404" class="ln ln-d"/>
+<text x="560" y="76" class="t t-s t-b" text-anchor="middle">el tiempo es siempre 1</text>
+<rect x="130" y="422" width="14" height="14" rx="2" class="c-apl"/>
+<text x="150" y="434" class="t t-s">secuencial</text>
+<rect x="250" y="422" width="14" height="14" rx="2" class="c-tra"/>
+<text x="270" y="434" class="t t-s">paralela (cada procesador, su trozo)</text>
+<rect x="530" y="422" width="14" height="14" rx="2" class="caja" style="stroke-dasharray:3 3"/>
+<text x="550" y="434" class="t t-s">espera</text>
+<text x="20" y="462" class="t t-s t-m">Gustafson no contradice a Amdahl: responde otra pregunta. Amdahl fija el problema y pregunta cuánto se acorta el tiempo; Gustafson fija el</text>
+<text x="20" y="478" class="t t-s t-m">tiempo y pregunta cuánto más grande puede ser el problema. En el 2.º caso, el costo de la parte secuencial se diluye al crecer el trabajo.</text>
+</svg></div><figcaption><b>La ley de Gustafson, vista como trabajo.</b> El tiempo de la ejecución paralela es siempre 1: 0,1 de parte secuencial (rosa) y 0,9 de parte paralela (morada). Con <span class="math">P</span> procesadores, cada uno hace su trozo de 0,9, y mientras tanto esperan (línea punteada) durante la parte secuencial. El trabajo total es <span class="math">0{,}1 + 0{,}9\,P</span> veces el original: 1,00 con 1 procesador, 3,70 con 4 y 7,30 con 8. Esa es la aceleración escalada.</figcaption></figure><div class="prose"><p>¿Quién tiene razón? Los dos, porque responden preguntas distintas. Amdahl pregunta: con este problema fijo, ¿cuánto se acorta el tiempo? La respuesta tiene techo. Gustafson pregunta: con este tiempo fijo, ¿cuánto más grande puede ser el problema? La respuesta crece casi linealmente. También son compatibles en los números: una ejecución con <span class="math">s' = 0{,}1</span> en 8 procesadores equivale a un programa de un solo procesador que tardaría <span class="math">0{,}1 + 0{,}9 \times 8 = 7{,}3</span> unidades, en el que la parte secuencial pesa <span class="math">0{,}1 / 7{,}3 = 1{,}4\,\%</span> y no el 10 %. Al crecer el problema, la fracción secuencial según Amdahl se encoge.</p><p>La mejor lección práctica de Gustafson es una pregunta de diseño: ¿tu problema crece? Una foto de 1.920 × 1.080 es la que es; una simulación de clima o una red neuronal pueden hacerse más finas o más grandes cuando hay más máquinas. Para lo primero, manda Amdahl. Para lo segundo, Gustafson.</p></div></section>
+<section><h2>Escalado fuerte y escalado débil</h2><div class="prose"><p>Los dos puntos de vista tienen nombres en la práctica de la computación de alto rendimiento. En el <b>escalado fuerte</b> (<i>strong scaling</i>), el tamaño del problema es fijo y se aumenta <span class="math">P</span>: es el escenario de Amdahl, y lo que se busca es que el tiempo baje. La eficiencia fuerte es <span class="math">E = T_1 / (P \cdot T_P)</span>. La tabla de hilos POSIX del filtro es un escalado fuerte: siempre la misma foto, con cada vez más hilos.</p><p>En el <b>escalado débil</b> (<i>weak scaling</i>), el tamaño crece con <span class="math">P</span> para que cada procesador tenga siempre el mismo trabajo: es el escenario de Gustafson, y lo que se busca es que el tiempo se mantenga. La eficiencia débil es <span class="math">E = T_1 / T_P</span>, con <span class="math">T_1</span> el tiempo del problema pequeño y <span class="math">T_P</span> el del problema <span class="math">P</span> veces mayor en <span class="math">P</span> procesadores. Con el filtro: con 4 procesadores, una foto de 4.320 filas (4 veces la altura) en lugar de 1.080, de modo que cada hilo sigue procesando 1.080 filas.</p></div><figure class="fig fig-comparacion" id="02-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 450" style="min-width:740px" role="img" aria-label="Escalado fuerte frente a escalado débil con fracción secuencial 0,1. A la izquierda, escalado fuerte: el tamaño del problema es fijo y el tiempo baja de 1 con 1 procesador a 0,55, 0,325, 0,2125 y 0,15625 con 2, 4, 8 y 16, y se aplana cerca de 0,1. La eficiencia cae de 100 a 91, 77, 59 y 40 por ciento. A la derecha, escalado débil: el tamaño crece con P y el tiempo ideal se mantiene en 1; la eficiencia débil se mantiene en 100 por ciento si no hay costos de comunicación." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">ESCALADO FUERTE Y ESCALADO DÉBIL, CON s = 0,1</text>
+<text x="40" y="54" class="t t-b">Fuerte: el problema no cambia</text>
+<text x="40" y="70" class="t t-s t-m">tiempo normalizado, T(P) = 0,1 + 0,9 / P</text>
+<path d="M40 260L370 260" class="ln"/>
+<path d="M40 90L40 260" class="ln"/>
+<path d="M40 260L370 260" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="34" y="264" class="t t-s t-m" text-anchor="end">0</text>
+<path d="M40 221.36L370 221.36" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="34" y="225.36" class="t t-s t-m" text-anchor="end">0,25</text>
+<path d="M40 182.73L370 182.73" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="34" y="186.73" class="t t-s t-m" text-anchor="end">0,5</text>
+<path d="M40 144.09L370 144.09" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="34" y="148.09" class="t t-s t-m" text-anchor="end">0,75</text>
+<path d="M40 105.45L370 105.45" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="34" y="109.45" class="t t-s t-m" text-anchor="end">1</text>
+<path d="M60 105.45 L132.5 175 L205 209.77 L277.5 227.16 L350 235.85" class="ln s-tra" style="stroke-width:2"/>
+<circle cx="60" cy="105.45" r="4.5" class="c-tra"/>
+<text x="60" y="276" class="t t-s t-m" text-anchor="middle">1</text>
+<text x="60" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<circle cx="132.5" cy="175" r="4.5" class="c-tra"/>
+<text x="132.5" y="276" class="t t-s t-m" text-anchor="middle">2</text>
+<text x="146.5" y="163" class="t t-s t-b" text-anchor="middle">0,55</text>
+<circle cx="205" cy="209.77" r="4.5" class="c-tra"/>
+<text x="205" y="276" class="t t-s t-m" text-anchor="middle">4</text>
+<text x="219" y="197.77" class="t t-s t-b" text-anchor="middle">0,325</text>
+<circle cx="277.5" cy="227.16" r="4.5" class="c-tra"/>
+<text x="277.5" y="276" class="t t-s t-m" text-anchor="middle">8</text>
+<text x="291.5" y="215.16" class="t t-s t-b" text-anchor="middle">0,2125</text>
+<circle cx="350" cy="235.85" r="4.5" class="c-tra"/>
+<text x="350" y="276" class="t t-s t-m" text-anchor="middle">16</text>
+<text x="364" y="223.85" class="t t-s t-b" text-anchor="middle">0,15625</text>
+<text x="205" y="294" class="t t-s" text-anchor="middle">procesadores (P)</text>
+<text x="470" y="54" class="t t-b">Débil: el problema crece con P</text>
+<text x="470" y="70" class="t t-s t-m">tiempo normalizado, con el trabajo por procesador fijo</text>
+<path d="M470 260L800 260" class="ln"/>
+<path d="M470 90L470 260" class="ln"/>
+<path d="M470 260L800 260" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="464" y="264" class="t t-s t-m" text-anchor="end">0</text>
+<path d="M470 221.36L800 221.36" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="464" y="225.36" class="t t-s t-m" text-anchor="end">0,25</text>
+<path d="M470 182.73L800 182.73" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="464" y="186.73" class="t t-s t-m" text-anchor="end">0,5</text>
+<path d="M470 144.09L800 144.09" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="464" y="148.09" class="t t-s t-m" text-anchor="end">0,75</text>
+<path d="M470 105.45L800 105.45" class="ln" style="stroke-width:.5;opacity:.4"/>
+<text x="464" y="109.45" class="t t-s t-m" text-anchor="end">1</text>
+<path d="M490 105.45 L562.5 105.45 L635 105.45 L707.5 105.45 L780 105.45" class="ln s-enl" style="stroke-width:2"/>
+<circle cx="490" cy="105.45" r="4.5" class="c-enl"/>
+<text x="490" y="276" class="t t-s t-m" text-anchor="middle">1</text>
+<text x="490" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<circle cx="562.5" cy="105.45" r="4.5" class="c-enl"/>
+<text x="562.5" y="276" class="t t-s t-m" text-anchor="middle">2</text>
+<text x="562.5" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<circle cx="635" cy="105.45" r="4.5" class="c-enl"/>
+<text x="635" y="276" class="t t-s t-m" text-anchor="middle">4</text>
+<text x="635" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<circle cx="707.5" cy="105.45" r="4.5" class="c-enl"/>
+<text x="707.5" y="276" class="t t-s t-m" text-anchor="middle">8</text>
+<text x="707.5" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<circle cx="780" cy="105.45" r="4.5" class="c-enl"/>
+<text x="780" y="276" class="t t-s t-m" text-anchor="middle">16</text>
+<text x="780" y="93.45" class="t t-s t-b" text-anchor="middle">1</text>
+<text x="635" y="294" class="t t-s" text-anchor="middle">procesadores (P)</text>
+<rect x="20" y="318" width="820" height="112" rx="8" class="caja"/>
+<text x="40" y="342" class="t t-b">Eficiencia</text>
+<text x="40" y="362" class="t t-s t-mono">Fuerte:  E = T₁ / (P · T_P)         con P = 2, 4, 8, 16:  91 %, 77 %, 59 % y 40 %.</text>
+<text x="40" y="380" class="t t-s t-mono">Débil:   E = T₁ / T_P (el trabajo por procesador es el mismo)    ideal: 100 % en todos los P.</text>
+<text x="40" y="402" class="t t-s">El fuerte responde «¿cuánto me ahorro con más procesadores en este problema?»; el débil, «¿cuánto más grande puedo resolver?».</text>
+<text x="40" y="419" class="t t-s t-m">En el débil, lo que lo rompe es la comunicación: crece con el número de procesadores aunque el trabajo por procesador no.</text>
+</svg></div><figcaption><b>Escalado fuerte y escalado débil con <span class="math">s = 0{,}1</span>.</b> A la izquierda, escalado fuerte: el tamaño es fijo y el tiempo normalizado baja de 1 con un procesador a 0,55, 0,325, 0,2125 y 0,15625 con 2, 4, 8 y 16; la curva se aplana cerca de 0,1, y la eficiencia cae de 100 % a 91, 77, 59 y 40 %. A la derecha, escalado débil: el tamaño crece con <span class="math">P</span> y el tiempo ideal se mantiene en 1. Abajo, las dos definiciones de eficiencia.</figcaption></figure><div class="prose"><p>¿Cuándo usar cada uno? El fuerte responde «¿cuánto me ahorro con más procesadores en <i>este</i> problema?», y es el que importa cuando el problema está dado: la foto es la que es. El débil responde «¿cuánto más grande puedo resolver?», y es el que importa cuando más cómputo permite más detalle: más celdas, más partículas, más datos de entrenamiento. En la práctica, el débil es más fácil de lograr: la comunicación de cada procesador con sus vecinos suele depender de la frontera del trozo y no de su tamaño, y se diluye. Lo que lo rompe es la comunicación global, que crece con el número de procesadores aunque el trabajo por procesador no (el capítulo 11 lo mide con el modelo α-β).</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Corre el filtro con 1, 2, 4 y 8 hilos y compara con Amdahl</h3></div><p>Vas a compilar el filtro del curso con OpenMP (<i>Open Multi-Processing</i>, una extensión de C que reparte un bucle entre hilos), correrlo con 1, 2, 4 y 8 hilos y calcular la aceleración, la eficiencia y la métrica de Karp y Flatt de tus tiempos. Necesitas un compilador de C con OpenMP: GCC (<i>GNU Compiler Collection</i>) en Linux; en macOS, <code>brew install libomp</code> y Clang; en Windows, la línea de comandos de desarrollador de Visual Studio (que trae <code>cl</code>) o WSL (<i>Windows Subsystem for Linux</i>) con los comandos de Linux. Y Python 3 para el cálculo. Mide con el equipo sin otras tareas pesadas corriendo.</p><ol class="steps"><li><span>Guarda este programa como <code>desenfoque.c</code>. Es el filtro del capítulo 1, completo:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* desenfoque.c: el filtro de desenfoque del curso «Computación paralela y GPU».</span>
+<span class="ln"> * Compilar (un hilo):    gcc -O2 desenfoque.c -o desenfoque</span>
+<span class="ln"> * Compilar (con OpenMP): gcc -O2 -fopenmp desenfoque.c -o desenfoque</span>
+<span class="ln"> * Usar:                  ./desenfoque [radio] [repeticiones]</span>
+<span class="ln"> */</span>
+<span class="ln">#include &lt;stdio.h&gt;</span>
+<span class="ln">#include &lt;stdlib.h&gt;</span>
+<span class="ln">#include &lt;time.h&gt;</span>
+<span class="ln">#ifdef _OPENMP</span>
+<span class="ln">#include &lt;omp.h&gt;</span>
+<span class="ln">#endif</span>
+<span class="ln"></span>
+<span class="ln">#define ANCHO 1920</span>
+<span class="ln">#define ALTO 1080</span>
+<span class="ln"></span>
+<span class="ln">static double ahora(void) {</span>
+<span class="ln">#ifdef _OPENMP</span>
+<span class="ln">    return omp_get_wtime();</span>
+<span class="ln">#else</span>
+<span class="ln">    struct timespec t;</span>
+<span class="ln">    timespec_get(&amp;t, TIME_UTC);</span>
+<span class="ln">    return t.tv_sec + t.tv_nsec * 1e-9;</span>
+<span class="ln">#endif</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">/* La foto del curso: un patrón determinista (tablero de 64 px y un degradado). */</span>
+<span class="ln">static void foto_sintetica(float *img, int ancho, int alto) {</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float tablero = (((x / 64) + (y / 64)) % 2) ? 1.0f : 0.0f;</span>
+<span class="ln">            img[y * ancho + x] = 0.7f * tablero + 0.3f * (float)x / ancho;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static int limitar(int v, int lo, int hi) { return v &lt; lo ? lo : (v &gt; hi ? hi : v); }</span>
+<span class="ln"></span>
+<span class="ln">void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    float escala = 1.0f / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">    #pragma omp parallel for</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float suma = 0.0f;</span>
+<span class="ln">            for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">                int yy = limitar(y + dy, 0, alto - 1);</span>
+<span class="ln">                for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">                    int xx = limitar(x + dx, 0, ancho - 1);</span>
+<span class="ln">                    suma += ent[yy * ancho + xx];</span>
+<span class="ln">                }</span>
+<span class="ln">            }</span>
+<span class="ln">            sal[y * ancho + x] = suma * escala;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    int r = argc &gt; 1 ? atoi(argv[1]) : 4;</span>
+<span class="ln">    int reps = argc &gt; 2 ? atoi(argv[2]) : 5;</span>
+<span class="ln">    float *ent = malloc(sizeof(float) * ANCHO * ALTO);</span>
+<span class="ln">    float *sal = malloc(sizeof(float) * ANCHO * ALTO);</span>
+<span class="ln">    foto_sintetica(ent, ANCHO, ALTO);</span>
+<span class="ln">    desenfocar(ent, sal, ANCHO, ALTO, r);           /* calentamiento */</span>
+<span class="ln">    double mejor = 1e30;</span>
+<span class="ln">    for (int i = 0; i &lt; reps; i++) {</span>
+<span class="ln">        double t0 = ahora();</span>
+<span class="ln">        desenfocar(ent, sal, ANCHO, ALTO, r);</span>
+<span class="ln">        double t = ahora() - t0;</span>
+<span class="ln">        if (t &lt; mejor) mejor = t;</span>
+<span class="ln">    }</span>
+<span class="ln">    double flop = (double)(2 * r + 1) * (2 * r + 1) * ANCHO * ALTO;</span>
+<span class="ln">    printf("radio %d: mejor de %d = %.2f ms, %.2f GFLOP/s, control %.6f\n",</span>
+<span class="ln">           r, reps, mejor * 1e3, flop / mejor * 1e-9, sal[540 * ANCHO + 960]);</span>
+<span class="ln">    free(ent);</span>
+<span class="ln">    free(sal);</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 74 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="2" style="counter-reset:st 1"><li><span>Compílalo con OpenMP y córrelo con 1, 2, 4 y 8 hilos. <code>OMP_NUM_THREADS</code> fija cuántos usa:</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>cl /O2 /openmp desenfoque.c</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>foreach ($p in 1,2,4,8) { $env:OMP_NUM_THREADS = $p; .\desenfoque.exe 4 5 }</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>brew install libomp</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>clang -O2 -Xpreprocessor -fopenmp -I"$(brew --prefix libomp)/include" -L"$(brew --prefix libomp)/lib" -lomp desenfoque.c -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>for p in 1 2 4 8; do OMP_NUM_THREADS=$p ./desenfoque 4 5; done</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>gcc -O2 -fopenmp desenfoque.c -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>for p in 1 2 4 8; do OMP_NUM_THREADS=$p ./desenfoque 4 5; done</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps" start="3" style="counter-reset:st 2"><li><span>Guarda este programa como <code>amdahl.py</code>:</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">"""Aceleración, eficiencia y fracción secuencial aparente (Karp-Flatt) a partir de tiempos medidos.</span>
+<span class="ln"></span>
+<span class="ln">Uso: python amdahl.py 1 160.0 2 82.0 4 43.0 8 30.0</span>
+<span class="ln">     (pares: número de hilos y tiempo en ms; el primero, con 1 hilo, es la referencia)</span>
+<span class="ln">"""</span>
+<span class="ln">import sys</span>
+<span class="ln"></span>
+<span class="ln">pares = [(int(sys.argv[i]), float(sys.argv[i + 1])) for i in range(1, len(sys.argv) - 1, 2)]</span>
+<span class="ln">t1 = pares[0][1]</span>
+<span class="ln">print("  P  tiempo (ms)       S        E   Karp-Flatt")</span>
+<span class="ln">for p, t in pares:</span>
+<span class="ln">    s = t1 / t</span>
+<span class="ln">    kf = "" if p == 1 else f"{((1 / s - 1 / p) / (1 - 1 / p)) * 100:8.1f} %"</span>
+<span class="ln">    print(f"{p:3d}  {t:11.1f}  {s:7.2f}  {s / p * 100:5.0f} %  {kf}")</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps" start="4" style="counter-reset:st 3"><li><span>Pásale los pares «hilos, tiempo en ms» que imprimió el filtro (cada línea dice «mejor de 5 = … ms»):</span></li></ol><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python amdahl.py 1 126.5 2 65.0 4 35.6 8 22.8</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 amdahl.py 1 126.5 2 65.0 4 35.6 8 22.8</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Los números de ejemplo son los del filtro con hilos POSIX del equipo de referencia; cámbialos por los tuyos.</p><p><b>Qué observar:</b> a partir de cuántos hilos la aceleración se aleja de la recta ideal, y qué fracción secuencial aparente (la columna Karp-Flatt) sale. En el equipo de referencia, con hilos POSIX, la aceleración fue 1,95 con 2 hilos, 3,55 con 4 y 5,55 con 8, con eficiencias de 97, 89 y 69 %; el programa en OpenMP del capítulo 5 se comporta parecido. Si tu procesador tiene SMT, la aceleración se aplana al pasar de los núcleos físicos a los hilos lógicos. Si tu Karp-Flatt crece con <span class="math">P</span>, hay costos que crecen con los hilos; si se queda constante, tienes una parte secuencial pura que la ley de Amdahl explica sola. Tus cifras dependen de tu procesador, de su carga y de si usa una frecuencia fija.</p></div></section>
+<section><h2>El modelo de trabajo y profundidad (<i>work-span</i>) y el grafo de dependencias</h2><div class="prose"><p>Amdahl pone todo en dos cajas, secuencial y paralelo. Un cálculo real tiene una estructura más fina: unas tareas dependen de otras, y lo que puede ir en paralelo es lo que no depende entre sí. El <b>modelo de trabajo y profundidad</b> (<i>work-span model</i>) lo captura con un grafo. Cada tarea es un nodo con su costo, y una flecha de <span class="math">a</span> a <span class="math">b</span> dice «<span class="math">b</span> necesita el resultado de <span class="math">a</span>». Es un <b>grafo dirigido acíclico</b> (<i>directed acyclic graph</i>, DAG): sin ciclos, porque un cálculo no puede depender de sí mismo. Dos números lo resumen:</p><ul><li>El <b>trabajo</b> (<i>work</i>), <span class="math">T_1</span>: la suma de los costos de todas las tareas, el tiempo que tardaría un solo procesador.</li><li>La <b>profundidad</b> (<i>span</i> o <i>depth</i>), <span class="math">T_\infty</span>: el costo del camino más largo del grafo, el <b>camino crítico</b> (<i>critical path</i>). Es el tiempo que tardaría una máquina con infinitos procesadores, porque aunque todo lo demás se reparta, esa cadena de dependencias va una tarea tras otra.</li></ul><p>El cociente <span class="math">T_1 / T_\infty</span> es el <b>paralelismo</b> (<i>parallelism</i>) del cálculo: el número promedio de tareas que se pueden ejecutar a la vez. Fija dos leyes para cualquier ejecución con <span class="math">P</span> procesadores: <span class="math">T_P \ge T_1 / P</span>, la ley del trabajo, porque los <span class="math">P</span> procesadores no hacen más que <span class="math">P</span> unidades por paso, y <span class="math">T_P \ge T_\infty</span>, la ley de la profundidad, porque ningún reparto acorta la cadena crítica. De ahí, <span class="math">S_P = T_1 / T_P \le \min(P,\; T_1 / T_\infty)</span>.</p><p>El ejemplo clásico es sumar <span class="math">n</span> números. Uno tras otro, con una variable acumuladora, hay <span class="math">n - 1</span> sumas encadenadas: con <span class="math">n = 16</span>, trabajo 15, profundidad 15, paralelismo 1. En árbol, se suman los números por pares, luego los resultados por pares, y así: trabajo 15 (los mismos 15 nodos), profundidad 4 (las 4 capas del árbol), paralelismo <span class="math">15 / 4 = 3{,}75</span>. La suma es la misma y el grafo es otro: la forma de escribir el cálculo decide cuánto paralelismo tiene.</p></div><figure class="fig fig-esquema" id="02-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 490" style="min-width:760px" role="img" aria-label="Grafo de dependencias de la suma de 16 números. A la izquierda, en árbol: 8 sumas de pares en el nivel 1, 4 en el nivel 2, 2 en el nivel 3 y 1 en el nivel 4; trabajo 15, profundidad 4, paralelismo 3,75. A la derecha, la misma suma uno tras otro: 15 sumas encadenadas; trabajo 15, profundidad 15, paralelismo 1. El trabajo es el número de nodos y la profundidad, el largo del camino más largo." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">EL GRAFO DE DEPENDENCIAS DE UNA SUMA DE 16 NÚMEROS: EN ÁRBOL Y UNO TRAS OTRO</text>
+<text x="20" y="50" class="t t-b">En árbol</text>
+<rect x="19" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="30" y="426" class="t t-xs" text-anchor="middle">1</text>
+<rect x="52" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="63" y="426" class="t t-xs" text-anchor="middle">2</text>
+<rect x="85" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="96" y="426" class="t t-xs" text-anchor="middle">3</text>
+<rect x="118" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="129" y="426" class="t t-xs" text-anchor="middle">4</text>
+<rect x="151" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="162" y="426" class="t t-xs" text-anchor="middle">5</text>
+<rect x="184" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="195" y="426" class="t t-xs" text-anchor="middle">6</text>
+<rect x="217" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="228" y="426" class="t t-xs" text-anchor="middle">7</text>
+<rect x="250" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="261" y="426" class="t t-xs" text-anchor="middle">8</text>
+<rect x="283" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="294" y="426" class="t t-xs" text-anchor="middle">9</text>
+<rect x="316" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="327" y="426" class="t t-xs" text-anchor="middle">10</text>
+<rect x="349" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="360" y="426" class="t t-xs" text-anchor="middle">11</text>
+<rect x="382" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="393" y="426" class="t t-xs" text-anchor="middle">12</text>
+<rect x="415" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="426" y="426" class="t t-xs" text-anchor="middle">13</text>
+<rect x="448" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="459" y="426" class="t t-xs" text-anchor="middle">14</text>
+<rect x="481" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="492" y="426" class="t t-xs" text-anchor="middle">15</text>
+<rect x="514" y="412" width="22" height="20" rx="3" class="caja"/>
+<text x="525" y="426" class="t t-xs" text-anchor="middle">16</text>
+<path d="M30 412L46.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M63 412L46.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="46.5" cy="344" r="13" class="c-tra"/>
+<text x="46.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M96 412L112.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M129 412L112.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="112.5" cy="344" r="13" class="c-tra"/>
+<text x="112.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M162 412L178.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M195 412L178.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="178.5" cy="344" r="13" class="c-tra"/>
+<text x="178.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M228 412L244.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M261 412L244.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="244.5" cy="344" r="13" class="c-tra"/>
+<text x="244.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M294 412L310.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M327 412L310.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="310.5" cy="344" r="13" class="c-tra"/>
+<text x="310.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M360 412L376.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M393 412L376.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="376.5" cy="344" r="13" class="c-tra"/>
+<text x="376.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M426 412L442.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M459 412L442.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="442.5" cy="344" r="13" class="c-tra"/>
+<text x="442.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M492 412L508.5 357" class="ln" style="stroke-width:1.2"/>
+<path d="M525 412L508.5 357" class="ln" style="stroke-width:1.2"/>
+<circle cx="508.5" cy="344" r="13" class="c-tra"/>
+<text x="508.5" y="348" class="t t-s t-b" text-anchor="middle">+</text>
+<text x="570" y="348" class="t t-s">nivel 1: 8 sumas</text>
+<path d="M46.5 331L79.5 279" class="ln" style="stroke-width:1.2"/>
+<path d="M112.5 331L79.5 279" class="ln" style="stroke-width:1.2"/>
+<circle cx="79.5" cy="266" r="13" class="c-tra"/>
+<text x="79.5" y="270" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M178.5 331L211.5 279" class="ln" style="stroke-width:1.2"/>
+<path d="M244.5 331L211.5 279" class="ln" style="stroke-width:1.2"/>
+<circle cx="211.5" cy="266" r="13" class="c-tra"/>
+<text x="211.5" y="270" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M310.5 331L343.5 279" class="ln" style="stroke-width:1.2"/>
+<path d="M376.5 331L343.5 279" class="ln" style="stroke-width:1.2"/>
+<circle cx="343.5" cy="266" r="13" class="c-tra"/>
+<text x="343.5" y="270" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M442.5 331L475.5 279" class="ln" style="stroke-width:1.2"/>
+<path d="M508.5 331L475.5 279" class="ln" style="stroke-width:1.2"/>
+<circle cx="475.5" cy="266" r="13" class="c-tra"/>
+<text x="475.5" y="270" class="t t-s t-b" text-anchor="middle">+</text>
+<text x="570" y="270" class="t t-s">nivel 2: 4 sumas</text>
+<path d="M79.5 253L145.5 201" class="ln" style="stroke-width:1.2"/>
+<path d="M211.5 253L145.5 201" class="ln" style="stroke-width:1.2"/>
+<circle cx="145.5" cy="188" r="13" class="c-tra"/>
+<text x="145.5" y="192" class="t t-s t-b" text-anchor="middle">+</text>
+<path d="M343.5 253L409.5 201" class="ln" style="stroke-width:1.2"/>
+<path d="M475.5 253L409.5 201" class="ln" style="stroke-width:1.2"/>
+<circle cx="409.5" cy="188" r="13" class="c-tra"/>
+<text x="409.5" y="192" class="t t-s t-b" text-anchor="middle">+</text>
+<text x="570" y="192" class="t t-s">nivel 3: 2 sumas</text>
+<path d="M145.5 175L277.5 123" class="ln" style="stroke-width:1.2"/>
+<path d="M409.5 175L277.5 123" class="ln" style="stroke-width:1.2"/>
+<circle cx="277.5" cy="110" r="13" class="c-tra"/>
+<text x="277.5" y="114" class="t t-s t-b" text-anchor="middle">+</text>
+<text x="570" y="114" class="t t-s">nivel 4: 1 suma</text>
+<text x="560" y="426" class="t t-s t-m">16 números</text>
+<text x="30" y="462" class="t t-s t-b">Trabajo T₁ = 15 sumas.   Profundidad T∞ = 4 (el camino de una hoja a la raíz).   Paralelismo T₁ / T∞ = 3,75.</text>
+<path d="M655 40L655 470" class="ln ln-d"/>
+<text x="675" y="50" class="t t-b">Uno tras otro</text>
+<circle cx="690" cy="78" r="9" class="c-fis"/>
+<path d="M690 87L698 91" class="ln" style="stroke-width:1.2"/>
+<circle cx="698" cy="100" r="9" class="c-fis"/>
+<path d="M698 109L706 113" class="ln" style="stroke-width:1.2"/>
+<circle cx="706" cy="122" r="9" class="c-fis"/>
+<path d="M706 131L714 135" class="ln" style="stroke-width:1.2"/>
+<circle cx="714" cy="144" r="9" class="c-fis"/>
+<path d="M714 153L722 157" class="ln" style="stroke-width:1.2"/>
+<circle cx="722" cy="166" r="9" class="c-fis"/>
+<path d="M722 175L730 179" class="ln" style="stroke-width:1.2"/>
+<circle cx="730" cy="188" r="9" class="c-fis"/>
+<path d="M730 197L738 201" class="ln" style="stroke-width:1.2"/>
+<circle cx="738" cy="210" r="9" class="c-fis"/>
+<path d="M738 219L746 223" class="ln" style="stroke-width:1.2"/>
+<circle cx="746" cy="232" r="9" class="c-fis"/>
+<path d="M746 241L754 245" class="ln" style="stroke-width:1.2"/>
+<circle cx="754" cy="254" r="9" class="c-fis"/>
+<path d="M754 263L762 267" class="ln" style="stroke-width:1.2"/>
+<circle cx="762" cy="276" r="9" class="c-fis"/>
+<path d="M762 285L770 289" class="ln" style="stroke-width:1.2"/>
+<circle cx="770" cy="298" r="9" class="c-fis"/>
+<path d="M770 307L778 311" class="ln" style="stroke-width:1.2"/>
+<circle cx="778" cy="320" r="9" class="c-fis"/>
+<path d="M778 329L786 333" class="ln" style="stroke-width:1.2"/>
+<circle cx="786" cy="342" r="9" class="c-fis"/>
+<path d="M786 351L794 355" class="ln" style="stroke-width:1.2"/>
+<circle cx="794" cy="364" r="9" class="c-fis"/>
+<path d="M794 373L802 377" class="ln" style="stroke-width:1.2"/>
+<circle cx="802" cy="386" r="9" class="c-fis"/>
+<text x="675" y="448" class="t t-s t-b">T₁ = 15,  T∞ = 15</text>
+<text x="675" y="464" class="t t-s t-b">paralelismo 1,0</text>
+</svg></div><figcaption><b>El grafo de dependencias de una suma de 16 números.</b> A la izquierda, en árbol: 8 sumas de pares en el nivel 1, 4 en el nivel 2, 2 en el nivel 3 y 1 en el nivel 4. Trabajo 15, profundidad 4, paralelismo 3,75. A la derecha, la misma suma uno tras otro: 15 sumas encadenadas, con trabajo 15, profundidad 15 y paralelismo 1. El trabajo es el número de nodos y la profundidad, el largo del camino más largo.</figcaption></figure><div class="prose"><p>Con <span class="math">n</span> números el árbol tiene trabajo <span class="math">n - 1</span> y profundidad <span class="math">\lceil \log_2 n \rceil</span>: para <span class="math">n = 1.024</span>, trabajo 1.023, profundidad 10 y paralelismo 102,3. Un cálculo con 1.023 tareas y solo 10 pasos de dependencia puede usar, en teoría, más de 100 procesadores. La profundidad de un algoritmo recursivo sale de las mismas recurrencias que el <a href="https://aaramirez.github.io/algoritmos/02-divide-y-venceras.html" target="_blank" rel="noopener">capítulo 2 de Algoritmos</a> usa para el tiempo, planteadas con el camino más largo.</p><p>Amdahl es un caso particular: una parte secuencial de costo <span class="math">sT_1</span> está en el camino crítico, así que <span class="math">T_\infty \ge s T_1</span> y el paralelismo es como mucho <span class="math">1/s</span>. El modelo trabajo-profundidad dice algo más: aunque la parte «paralela» sea del 90 %, si está partida en solo 10 tareas iguales, el paralelismo está limitado por esas 10 piezas. Es el caso del filtro partido en 10 franjas: con lectura y escritura de costo 5 y 10 franjas de costo 9, el trabajo es 100, la profundidad <span class="math">5 + 9 + 5 = 19</span> y el paralelismo 5,26, mucho menos que el 10 de Amdahl con <span class="math">s = 0{,}1</span>.</p></div><div class="lab" id="02-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Grafo de dependencias: dibuja un cálculo, el laboratorio mide el trabajo y la profundidad, y simula su ejecución con P procesadores</h3></div><p class="hint">Elige un cálculo o escribe el tuyo, una tarea por línea («nombre costo: dependencias»). El laboratorio dibuja el grafo, resalta el camino crítico y calcula el trabajo, la profundidad y el paralelismo. Mueve <span class="math">P</span> y mira el diagrama de Gantt de la ejecución simulada. Prueba el filtro con 10 franjas y <span class="math">P</span> de 1 a 10 (con 4 procesadores, 37; con 8, 28), y la suma de 16 en árbol frente a la cadena.</p><style>
+[id="02-lab-2"] .p02b-svg{width:100%;height:auto;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+[id="02-lab-2"] .p02b-svg text{font-family:var(--f-display);fill:var(--ink);font-size:10px}
+[id="02-lab-2"] .p02b-svg text.p02b-m{fill:var(--muted);font-size:11px}
+[id="02-lab-2"] .p02b-ta{width:100%;min-height:8.5em;font:500 .82rem/1.4 var(--f-mono);padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);resize:vertical;box-sizing:border-box}
+[id="02-lab-2"] .p02b-err{font:600 .84rem var(--f-display);color:var(--warm);min-height:1.2em}
+[id="02-lab-2"] .p02b-sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-2px;border:2px solid}
+</style>
+<div class="opciones">
+  <label>Cálculo
+    <select id="p02b-pre">
+      <option value="arbol" selected>Suma de 16 números, en árbol</option>
+      <option value="cadena">Suma de 16 números, uno tras otro</option>
+      <option value="filtro">El filtro: leer, 10 franjas, escribir (s = 0,1)</option>
+      <option value="rombo">Un rombo con ramas desiguales</option>
+      <option value="suma1024">Suma de 1.024 números, en árbol (solo cifras)</option>
+    </select>
+  </label>
+</div>
+<label style="display:grid;gap:4px;font:500 .86rem var(--f-display)">Tareas: una por línea, «nombre costo: dependencias». Edítalas y mira cómo cambian las cifras.
+  <textarea class="p02b-ta" id="p02b-ta" spellcheck="false" aria-label="Tareas del cálculo, una por línea"></textarea>
+</label>
+<div class="p02b-err" id="p02b-err" aria-live="polite"></div>
+<div class="ctls">
+  <label class="ctl">Procesadores (P) <output id="p02b-p-o">4</output><input id="p02b-p" type="range" min="1" max="16" step="1" value="4"></label>
+</div>
+<svg class="p02b-svg" id="p02b-g" viewBox="0 0 640 260" role="img" aria-label="Grafo de dependencias del cálculo: cada tarea es un círculo y cada flecha, una dependencia; los nodos del camino crítico van resaltados"></svg>
+<svg class="p02b-svg" id="p02b-gantt" viewBox="0 0 640 140" role="img" aria-label="Ejecución simulada del cálculo en P procesadores: una fila por procesador y una barra por tarea, a lo largo del tiempo"></svg>
+<div class="legend">
+  <span><i class="p02b-sw" style="border-color:var(--c-fis);background:var(--c-fis-s)"></i>camino crítico (el de más costo)</span>
+  <span><i class="p02b-sw" style="border-color:var(--c-tra);background:var(--c-tra-s)"></i>otras tareas</span>
+</div>
+<div class="readout texto" id="p02b-out" aria-live="polite"></div>
+<p class="hint">Trabajo T₁ = suma de los costos; profundidad T∞ = costo del camino más largo; paralelismo = T₁ / T∞. La ejecución simulada es voraz: ningún procesador queda ocioso si hay una tarea lista, y entre varias se elige la de más trabajo por delante. Brent: T_P ≤ T₁/P + T∞, y T_P ≥ máx(T₁/P, T∞).</p></div></section>
+<section><h2>El teorema de Brent y el paralelismo disponible</h2><div class="prose"><p>El trabajo y la profundidad dan cotas, pero ¿cuánto tarda de verdad una ejecución con <span class="math">P</span> procesadores? Depende de quién reparte las tareas, el <b>planificador</b> (<i>scheduler</i>). El resultado básico es sobre uno sencillo: el <b>planificador voraz</b> (<i>greedy scheduler</i>), que nunca deja un procesador ocioso mientras haya una tarea lista. El <b>teorema de Brent</b> (<i>Brent's theorem</i>, 1974; Graham ya había probado una forma equivalente en 1966) dice que cualquier ejecución voraz cumple</p><div class="math-display">\max\!\left(\frac{T_1}{P},\; T_\infty\right) \;\le\; T_P \;\le\; \frac{T_1}{P} + T_\infty</div><p>La cota inferior es la ley del trabajo y la de la profundidad. La superior se demuestra contando los pasos de una ejecución con tareas de costo 1. Un <b>paso completo</b> es uno en que los <span class="math">P</span> procesadores están ocupados: no puede haber más de <span class="math">T_1 / P</span>, porque cada uno hace <span class="math">P</span> unidades de trabajo. En un <b>paso incompleto</b> queda un procesador ocioso, y un planificador voraz solo lo deja así si ya se está ejecutando todo lo que estaba listo; entonces, ese paso acorta en uno la parte que falta del camino crítico, y no puede haber más de <span class="math">T_\infty</span>. La suma de las dos cuentas es la cota.</p><p>Como <span class="math">\max(a, b) \ge (a + b)/2</span>, la cota superior está a lo más al doble de la inferior: <b>cualquier planificador voraz está a un factor 2 del óptimo</b>. Y de ahí sale la consecuencia práctica. Si el paralelismo <span class="math">T_1 / T_\infty</span> es mucho mayor que <span class="math">P</span> (lo que la literatura llama <i>parallel slackness</i>, holgura de paralelismo), entonces <span class="math">T_\infty</span> es despreciable frente a <span class="math">T_1 / P</span> y <span class="math">T_P \approx T_1 / P</span>: aceleración casi lineal. Si <span class="math">P</span> supera al paralelismo, sobran procesadores y manda <span class="math">T_\infty</span>.</p></div><figure class="fig fig-comparacion" id="02-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 504" style="min-width:740px" role="img" aria-label="Planificación voraz de la suma de 16 números en 4 procesadores, y las cotas del teorema de Brent. En el instante 1 los procesadores hacen las sumas s1 a s4; en el 2, s5 a s8; en el 3, t1 a t4; en el 4, solo u1 y u2; en el 5, solo v1. La ejecución dura 5 pasos. La cota inferior es el máximo de 15 entre 4 y 4, o sea 4. La cota de Brent es 15 entre 4 más 4, o sea 7,75. Con la suma de 1024 números y 4 procesadores: cota inferior 255,75, ejecución voraz 257 y cota de Brent 265,75." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">EL TEOREMA DE BRENT: UNA EJECUCIÓN VORAZ, ENTRE LA COTA INFERIOR Y LA SUPERIOR</text>
+<text x="20" y="50" class="t t-b">Suma de 16 números en P = 4 procesadores</text>
+<text x="110" y="108" class="t t-s" text-anchor="end">proc. 0</text>
+<path d="M120 116L470 116" class="ln" style="stroke-width:.4;opacity:.4"/>
+<text x="110" y="140" class="t t-s" text-anchor="end">proc. 1</text>
+<path d="M120 148L470 148" class="ln" style="stroke-width:.4;opacity:.4"/>
+<text x="110" y="172" class="t t-s" text-anchor="end">proc. 2</text>
+<path d="M120 180L470 180" class="ln" style="stroke-width:.4;opacity:.4"/>
+<text x="110" y="204" class="t t-s" text-anchor="end">proc. 3</text>
+<path d="M120 212L470 212" class="ln" style="stroke-width:.4;opacity:.4"/>
+<rect x="122" y="90" width="66" height="26" rx="4" class="c-tra"/>
+<text x="155" y="108" class="t t-s t-b" text-anchor="middle">s1</text>
+<rect x="122" y="122" width="66" height="26" rx="4" class="c-tra"/>
+<text x="155" y="140" class="t t-s t-b" text-anchor="middle">s2</text>
+<rect x="122" y="154" width="66" height="26" rx="4" class="c-tra"/>
+<text x="155" y="172" class="t t-s t-b" text-anchor="middle">s3</text>
+<rect x="122" y="186" width="66" height="26" rx="4" class="c-tra"/>
+<text x="155" y="204" class="t t-s t-b" text-anchor="middle">s4</text>
+<rect x="192" y="90" width="66" height="26" rx="4" class="c-tra"/>
+<text x="225" y="108" class="t t-s t-b" text-anchor="middle">s5</text>
+<rect x="192" y="122" width="66" height="26" rx="4" class="c-tra"/>
+<text x="225" y="140" class="t t-s t-b" text-anchor="middle">s6</text>
+<rect x="192" y="154" width="66" height="26" rx="4" class="c-tra"/>
+<text x="225" y="172" class="t t-s t-b" text-anchor="middle">s7</text>
+<rect x="192" y="186" width="66" height="26" rx="4" class="c-tra"/>
+<text x="225" y="204" class="t t-s t-b" text-anchor="middle">s8</text>
+<rect x="262" y="90" width="66" height="26" rx="4" class="c-red"/>
+<text x="295" y="108" class="t t-s t-b" text-anchor="middle">t1</text>
+<rect x="262" y="122" width="66" height="26" rx="4" class="c-red"/>
+<text x="295" y="140" class="t t-s t-b" text-anchor="middle">t2</text>
+<rect x="262" y="154" width="66" height="26" rx="4" class="c-red"/>
+<text x="295" y="172" class="t t-s t-b" text-anchor="middle">t3</text>
+<rect x="262" y="186" width="66" height="26" rx="4" class="c-red"/>
+<text x="295" y="204" class="t t-s t-b" text-anchor="middle">t4</text>
+<rect x="332" y="90" width="66" height="26" rx="4" class="c-enl"/>
+<text x="365" y="108" class="t t-s t-b" text-anchor="middle">u1</text>
+<rect x="332" y="122" width="66" height="26" rx="4" class="c-enl"/>
+<text x="365" y="140" class="t t-s t-b" text-anchor="middle">u2</text>
+<rect x="332" y="154" width="66" height="26" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.5"/>
+<rect x="332" y="186" width="66" height="26" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.5"/>
+<rect x="402" y="90" width="66" height="26" rx="4" class="c-apl"/>
+<text x="435" y="108" class="t t-s t-b" text-anchor="middle">v1</text>
+<rect x="402" y="122" width="66" height="26" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.5"/>
+<rect x="402" y="154" width="66" height="26" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.5"/>
+<rect x="402" y="186" width="66" height="26" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.5"/>
+<text x="120" y="232" class="t t-s t-m" text-anchor="middle">0</text>
+<text x="190" y="232" class="t t-s t-m" text-anchor="middle">1</text>
+<text x="260" y="232" class="t t-s t-m" text-anchor="middle">2</text>
+<text x="330" y="232" class="t t-s t-m" text-anchor="middle">3</text>
+<text x="400" y="232" class="t t-s t-m" text-anchor="middle">4</text>
+<text x="470" y="232" class="t t-s t-m" text-anchor="middle">5</text>
+<text x="488" y="162" class="t t-s t-m">paso</text>
+<text x="488" y="178" class="t t-s t-m">(una suma = 1)</text>
+<text x="620" y="112" class="t t-s">Un procesador ocioso con trabajo</text>
+<text x="620" y="128" class="t t-s">listo es lo que un planificador</text>
+<text x="620" y="144" class="t t-s">voraz nunca hace. Los huecos de los</text>
+<text x="620" y="160" class="t t-s">pasos 4 y 5 no son pereza: las sumas</text>
+<text x="620" y="176" class="t t-s">de arriba aún no tienen sus datos.</text>
+<text x="20" y="262" class="t t-b">Comparación de las tres cantidades (en pasos)</text>
+<text x="20" y="284" class="t t-s t-b">Suma de 16 (T₁ = 15, T∞ = 4)</text>
+<rect x="300" y="294" width="192" height="22" rx="3" class="c-enl"/>
+<text x="290" y="310" class="t t-s" text-anchor="end">cota inferior: máx(T₁/P, T∞)</text>
+<text x="500" y="310" class="t t-s t-b">4,00</text>
+<rect x="300" y="324" width="240" height="22" rx="3" class="c-tra"/>
+<text x="290" y="340" class="t t-s" text-anchor="end">ejecución voraz (simulada)</text>
+<text x="548" y="340" class="t t-s t-b">5,00</text>
+<rect x="300" y="354" width="372" height="22" rx="3" class="c-apl"/>
+<text x="290" y="370" class="t t-s" text-anchor="end">cota de Brent: T₁/P + T∞</text>
+<text x="680" y="370" class="t t-s t-b">7,75</text>
+<text x="20" y="394" class="t t-s t-b">Suma de 1.024 (T₁ = 1.023, T∞ = 10)</text>
+<rect x="300" y="404" width="434.77" height="22" rx="3" class="c-enl"/>
+<text x="290" y="420" class="t t-s" text-anchor="end">cota inferior: máx(T₁/P, T∞)</text>
+<text x="742.77" y="420" class="t t-s t-b">255,75</text>
+<rect x="300" y="434" width="436.9" height="22" rx="3" class="c-tra"/>
+<text x="290" y="450" class="t t-s" text-anchor="end">ejecución voraz (simulada)</text>
+<text x="744.9" y="450" class="t t-s t-b">257,00</text>
+<rect x="300" y="464" width="451.77" height="22" rx="3" class="c-apl"/>
+<text x="290" y="480" class="t t-s" text-anchor="end">cota de Brent: T₁/P + T∞</text>
+<text x="759.77" y="480" class="t t-s t-b">265,75</text>
+</svg></div><figcaption><b>El teorema de Brent con la suma de 16 números en 4 procesadores.</b> Arriba, la ejecución voraz paso a paso: en el paso 1 se hacen las sumas s1 a s4; en el 2, s5 a s8; en el 3, t1 a t4; en el 4, solo u1 y u2 (dos procesadores ociosos, porque las sumas de arriba aún no tienen sus datos) y en el 5 solo v1. Dura 5 pasos. Abajo, las tres cantidades: cota inferior <span class="math">\max(15/4, 4) = 4</span>, ejecución voraz 5 y cota de Brent <span class="math">15/4 + 4 = 7{,}75</span>. Con la suma de 1.024 números y 4 procesadores: 255,75, 257 y 265,75.</figcaption></figure><div class="prose"><p>Con la suma de 1.024 números y 4 procesadores, la cota de Brent es <span class="math">1.023/4 + 10 = 265{,}75</span> pasos, y la ejecución voraz tarda 257: una aceleración de <span class="math">1.023 / 257 = 3{,}98</span> sobre un máximo de 4. Con 16 procesadores, Brent garantiza un tiempo de a lo más <span class="math">1.023/16 + 10 = 73{,}94</span> pasos, una aceleración de al menos 13,8. Con 1.024 procesadores, de a lo más 11,0 pasos y una aceleración de al menos 93: el paralelismo de 102,3 ya es el límite. El planificador de verdad no es el voraz de los libros, pero sí se le acerca. El <b>robo de trabajo</b> (<i>work stealing</i>) del capítulo 5 logra, en promedio, un tiempo de <span class="math">T_1 / P + O(T_\infty)</span> con muy poca coordinación.</p></div></section>
+<section><h2>Costos que las leyes no ven: crear hilos, sincronizar, comunicar y desbalancear la carga</h2><div class="prose"><p>Amdahl, Gustafson y Brent suponen que repartir es gratis. No lo es, y la distancia entre la aceleración que predicen y la que se mide sale de estos costos:</p><ul><li><b>Crear y despertar hilos.</b> Lanzar un hilo cuesta tiempo. En el equipo de referencia, crear y unir un hilo POSIX vacío tardó unos 140 µs (134 a 147 en cinco series, con la biblioteca de hilos de MinGW, <i>Minimalist GNU for Windows</i>, en Windows 10; en Linux suele ser menos). Lo mide el programa <code>02-crear-hilos.c</code> de la carpeta <code>herramientas/programas</code> del curso. Si el trabajo total es de 1 ms, repartirlo en 8 hilos creados uno tras otro cuesta más en crearlos que en calcular. Por eso OpenMP mantiene un grupo de hilos ya creados y los reutiliza (capítulo 5), y por eso repartir un trabajo de pocos microsegundos entre hilos casi nunca conviene: la <b>granularidad</b> de las tareas tiene que ser grande frente al costo de repartirlas.</li><li><b>Sincronizar.</b> Las <b>barreras</b> (<i>barriers</i>), donde todos esperan al último, y los cerrojos (<i>locks</i>) serializan una parte del trabajo. Esa parte entra a la cuenta como secuencial, y crece con el número de hilos que compiten (los cerrojos están en el <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">capítulo 6 de Sistemas operativos</a>).</li><li><b>Comunicar.</b> Los datos tienen que viajar: entre cachés de los núcleos (la coherencia, capítulo 4), de la memoria principal al procesador (el ancho de banda de 34,1 GB/s se reparte entre todos los núcleos y se satura, capítulo 3) o entre máquinas (capítulo 11). En cuanto un programa calcula más rápido de lo que la memoria entrega, los hilos de más no ayudan, y el filtro con <span class="math">r = 1</span>, con apenas 1,125 FLOP por byte movido, es el que primero chocaría con ese techo.</li><li><b>Desbalancear la carga</b> (<i>load imbalance</i>). El tiempo de un reparto es el del <b>más lento</b>. Con el filtro partido en 10 franjas iguales de costo 9 (más 5 de lectura y 5 de escritura), en 4 procesadores hacen falta 3 rondas, la última con solo 2 procesadores ocupados: el tiempo es 5 + 27 + 5 = 37, y no los 32,5 de un reparto perfecto, y la aceleración es 2,70 en lugar de los 3,08 de Amdahl. Con 8 procesadores son 2 rondas: 28 en lugar de 21,25, y 3,57 en lugar de 4,71. Los capítulos 5 y 7 repasan cómo repartir mejor, con planificación dinámica y robo de trabajo.</li></ul></div><figure class="fig fig-flujo" id="02-diagrama-7"><div class="lienzo"><svg viewBox="0 0 860 580" style="min-width:760px" role="img" aria-label="Diagrama de secuencia de un fork-join con cuatro hilos que muestra los costos que las leyes no ven. 1: el hilo principal lee la foto, parte secuencial. 2: crea los hilos, que no empiezan al mismo tiempo. 3: cada hilo trabaja en su franja, pero el hilo 2 tiene más trabajo. 4: los demás esperan en la barrera al más lento, que es el desbalance de carga. 5: se combinan los resultados, que cuesta sincronizar y comunicar. 6: el hilo principal escribe la foto, otra parte secuencial." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a02d7-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a02d7-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a02d7-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">UN FORK-JOIN CON CUATRO HILOS Y LO QUE CUESTA ADEMÁS DEL TRABAJO ÚTIL</text>
+<rect x="55" y="40" width="110" height="34" rx="8" class="c-red"/>
+<text x="110" y="62" class="t t-s t-b" text-anchor="middle">Hilo principal</text>
+<path d="M110 74L110 530" class="vida"/>
+<rect x="195" y="40" width="110" height="34" rx="8" class="c-tra"/>
+<text x="250" y="62" class="t t-s t-b" text-anchor="middle">Hilo 1</text>
+<path d="M250 74L250 530" class="vida"/>
+<rect x="335" y="40" width="110" height="34" rx="8" class="c-enl"/>
+<text x="390" y="62" class="t t-s t-b" text-anchor="middle">Hilo 2</text>
+<path d="M390 74L390 530" class="vida"/>
+<rect x="475" y="40" width="110" height="34" rx="8" class="c-fis"/>
+<text x="530" y="62" class="t t-s t-b" text-anchor="middle">Hilo 3</text>
+<path d="M530 74L530 530" class="vida"/>
+<rect x="70" y="96" width="80" height="34" rx="4" class="c-apl"/>
+<text x="110" y="117" class="t t-s" text-anchor="middle">lee la foto</text>
+<text x="20" y="92" class="t t-b">①</text>
+<text x="20" y="160" class="t t-b">②</text>
+<path d="M112 150L248 172" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a02d7-tra)"/>
+<path d="M112 156L388 188" class="ln s-enl" style="stroke-width:1.6" marker-end="url(#a02d7-enl)"/>
+<path d="M112 162L528 200" class="ln s-fis" style="stroke-width:1.6" marker-end="url(#a02d7-fis)"/>
+<text x="330" y="144" class="t t-s t-b" text-anchor="middle">crear y despertar hilos</text>
+<text x="20" y="214" class="t t-b">③</text>
+<rect x="70" y="170" width="80" height="80" rx="4" class="c-red"/>
+<text x="110" y="214" class="t t-s" text-anchor="middle">franja</text>
+<rect x="210" y="176" width="80" height="112" rx="4" class="c-tra"/>
+<text x="250" y="236" class="t t-s" text-anchor="middle">franja</text>
+<rect x="350" y="192" width="80" height="164" rx="4" class="c-enl"/>
+<text x="390" y="278" class="t t-s" text-anchor="middle">franja</text>
+<rect x="490" y="204" width="80" height="86" rx="4" class="c-fis"/>
+<text x="530" y="251" class="t t-s" text-anchor="middle">franja</text>
+<text x="20" y="330" class="t t-b">④</text>
+<rect x="70" y="250" width="80" height="106" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.7"/>
+<text x="110" y="307" class="t t-s t-m" text-anchor="middle">espera</text>
+<rect x="210" y="288" width="80" height="68" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.7"/>
+<text x="250" y="326" class="t t-s t-m" text-anchor="middle">espera</text>
+<rect x="490" y="290" width="80" height="66" rx="4" class="caja" style="stroke-dasharray:3 3;opacity:.7"/>
+<text x="530" y="327" class="t t-s t-m" text-anchor="middle">espera</text>
+<path d="M40 364L600 364" class="ln ln-d" style="stroke-width:1.6"/>
+<text x="325" y="380" class="t t-s t-b" text-anchor="middle">barrera: todos esperan al más lento</text>
+<text x="20" y="428" class="t t-b">⑤</text>
+<path d="M248 410L122 436" class="ln s-tra" style="stroke-width:1.4" marker-end="url(#a02d7-tra)"/>
+<path d="M388 413L122 444" class="ln s-enl" style="stroke-width:1.4" marker-end="url(#a02d7-enl)"/>
+<path d="M528 416L122 452" class="ln s-fis" style="stroke-width:1.4" marker-end="url(#a02d7-fis)"/>
+<rect x="70" y="446" width="80" height="24" rx="4" class="c-red"/>
+<text x="110" y="463" class="t t-s" text-anchor="middle">combina</text>
+<text x="330" y="404" class="t t-s t-b" text-anchor="middle">comunicar y sincronizar</text>
+<text x="20" y="504" class="t t-b">⑥</text>
+<rect x="70" y="486" width="80" height="34" rx="4" class="c-apl"/>
+<text x="110" y="507" class="t t-s" text-anchor="middle">escribe la foto</text>
+<rect x="640" y="96" width="16" height="34" rx="3" class="c-apl"/>
+<text x="666" y="111" class="t t-s t-b">secuencial</text>
+<text x="666" y="126" class="t t-s t-m">la s de Amdahl</text>
+<rect x="640" y="140" width="16" height="36" rx="3" class="c-red"/>
+<text x="666" y="156" class="t t-s t-b">crear hilos</text>
+<text x="666" y="171" class="t t-s t-m">crece con P</text>
+<rect x="640" y="176" width="16" height="124" rx="3" class="c-enl"/>
+<text x="666" y="236" class="t t-s t-b">trabajo útil</text>
+<text x="666" y="251" class="t t-s t-m">T₁ / P si se reparte igual</text>
+<rect x="640" y="300" width="16" height="56" rx="3" class="c-fis"/>
+<text x="666" y="326" class="t t-s t-b">desbalance</text>
+<text x="666" y="341" class="t t-s t-m">manda el más lento</text>
+<rect x="640" y="396" width="16" height="76" rx="3" class="c-tra"/>
+<text x="666" y="432" class="t t-s t-b">sincronizar</text>
+<text x="666" y="447" class="t t-s t-m">y comunicar: crece con P</text>
+<rect x="640" y="486" width="16" height="34" rx="3" class="c-apl"/>
+<text x="666" y="501" class="t t-s t-b">secuencial</text>
+<text x="666" y="516" class="t t-s t-m">otra s de Amdahl</text>
+<text x="20" y="560" class="t t-s t-m">Ninguno de los costos de la derecha aparece en T₁ / P. La ley de Amdahl solo ve la parte «secuencial»; el resto hace que la aceleración real quede por debajo.</text>
+</svg></div><figcaption><b>Un <i>fork-join</i> (bifurcar y unir) con cuatro hilos y lo que cuesta además del trabajo útil.</b> Diagrama de secuencia de arriba abajo, con el hilo principal y tres hilos más. ① El hilo principal lee la foto: parte secuencial. ② Crea los hilos, que no empiezan al mismo tiempo. ③ Cada hilo trabaja en su franja, pero el hilo 2 tiene más trabajo. ④ Los demás esperan en la barrera al más lento: desbalance. ⑤ Se combinan los resultados, lo que cuesta sincronizar y comunicar. ⑥ El hilo principal escribe la foto: otra parte secuencial. A la derecha, el nombre de cada fase; solo la franja es trabajo útil.</figcaption></figure><div class="prose"><p>Todo esto se puede meter en la fórmula de Amdahl con un término más. Si coordinar cuesta una fracción <span class="math">c</span> del tiempo por cada procesador extra, la aceleración es</p><div class="math-display">S_P = \frac{1}{s + \dfrac{1 - s}{P} + c\,(P - 1)}</div><p>El tercer término crece con <span class="math">P</span>, y la aceleración sube, llega a un máximo y <b>baja</b>: más procesadores hacen el programa más lento. Con <span class="math">s = 0{,}1</span> y <span class="math">c = 0{,}5\,\%</span>, el máximo está alrededor de <span class="math">P = 13</span>, y el laboratorio de Amdahl y Gustafson te deja ver cómo cambia con <span class="math">c</span>. Es lo que se mide en la vida real cuando un programa con pocos datos se corre con demasiados hilos. Las leyes dan el techo; los costos, la distancia al techo; y el resto del curso (la jerarquía de memoria, la coherencia, el reparto y la GPU, <i>Graphics Processing Unit</i>) se ocupa de acercarse a él.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>La <b>aceleración</b> <span class="math">S_P = T_1 / T_P</span> y la <b>eficiencia</b> <span class="math">E_P = S_P / P</span> miden cuánto se gana. La <b>ley de Amdahl</b> da un techo <span class="math">1/s</span> para un problema fijo: con <span class="math">s = 0{,}1</span>, 4,71 con 8 procesadores y 10 como límite. La <b>ley de Gustafson</b> pregunta otra cosa, cuánto más grande puede ser el problema, y da <span class="math">s' + (1 - s')P</span>: 7,30 con 8. Son el <b>escalado fuerte</b> y el <b>débil</b>. El <b>modelo de trabajo y profundidad</b> mide un cálculo por su trabajo <span class="math">T_1</span> y su camino crítico <span class="math">T_\infty</span>; el <b>teorema de Brent</b> garantiza <span class="math">T_P \le T_1/P + T_\infty</span> para un planificador voraz, y el paralelismo <span class="math">T_1/T_\infty</span> dice cuántos procesadores se pueden usar bien: 102,3 en una suma de 1.024 números. Lo que no se paraleliza decide el techo y la profundidad decide cuánto paralelismo existe; crear hilos, sincronizar, comunicar y desbalancear la carga explican la distancia entre el techo y lo que se mide.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>Un programa tarda 160 ms con 1 hilo y 50 ms con 4. ¿Cuáles son su aceleración y su eficiencia?</summary><p><span class="math">S = 160/50 = 3{,}2</span> y <span class="math">E = 3{,}2/4 = 80\,\%</span>.</p></details><details><summary>Según Amdahl, ¿cuál es el máximo de aceleración si el 20 % del programa es secuencial? ¿Y con 4 procesadores?</summary><p>El techo es <span class="math">1/0{,}2 = 5</span>. Con 4 procesadores: <span class="math">1/(0{,}2 + 0{,}8/4) = 2{,}5</span>.</p></details><details><summary>Según Gustafson, ¿qué aceleración escalada da <span class="math">s' = 0{,}05</span> con 16 procesadores?</summary><p><span class="math">0{,}05 + 0{,}95 \times 16 = 15{,}25</span>.</p></details><details><summary>Con 8 hilos mides una aceleración de 5. ¿Qué fracción secuencial aparente da la métrica de Karp y Flatt?</summary><p><span class="math">e = (1/5 - 1/8)/(1 - 1/8) = 0{,}075/0{,}875 \approx 8{,}6\,\%</span>.</p></details><details><summary>Para sumar 64 números en árbol, ¿cuáles son el trabajo, la profundidad y el paralelismo? ¿Y la cota de Brent con 8 procesadores?</summary><p>Trabajo 63, profundidad 6, paralelismo <span class="math">63/6 = 10{,}5</span>. Brent: <span class="math">63/8 + 6 = 13{,}875</span> pasos como máximo.</p></details><details><summary>¿Por qué no se puede esperar más de 4 de aceleración con 4 procesadores en un cálculo con <span class="math">T_1 = 100</span> y <span class="math">T_\infty = 50</span>?</summary><p>Porque tampoco se puede pasar de <span class="math">T_1/T_\infty = 2</span>: la profundidad, 50, acota <span class="math">T_P \ge 50</span> y la aceleración, a <span class="math">100/50 = 2</span> con cualquier número de procesadores.</p></details><details><summary>¿Qué diferencia hay entre escalado fuerte y débil, y cuál mide la tabla del filtro con hilos POSIX?</summary><p>En el fuerte el problema es fijo y se aumenta <span class="math">P</span>; en el débil el problema crece con <span class="math">P</span>. La tabla del filtro es escalado fuerte: la misma foto con 1 a 8 hilos.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué dice el artículo de Hill y Marty de 2008, «Amdahl's Law in the Multicore Era», sobre mezclar núcleos grandes y pequeños en un chip?<small>Pista: busca «Hill Marty Amdahl multicore era asymmetric».</small></li><li>¿Qué es la función de isoeficiencia (<i>isoefficiency</i>) y para qué sirve al estudiar la escalabilidad de un algoritmo?<small>Pista: busca «Grama Gupta Kumar isoefficiency function».</small></li><li>¿Por qué decidir el orden óptimo de ejecución de un DAG en <span class="math">P</span> procesadores es un problema computacionalmente difícil, mientras que el planificador voraz es tan simple?<small>Pista: busca «multiprocessor scheduling complexity Graham list scheduling».</small></li><li>¿Cómo mide una herramienta como Cilkview el trabajo y la profundidad de un programa real, sin dibujar el grafo?<small>Pista: busca «Cilkview scalability analyzer work span».</small></li><li>¿Qué plantean Woo y Lee en su extensión de la ley de Amdahl a la energía?<small>Pista: busca «Extending Amdahl's Law for Energy-Efficient Computing in the Many-Core Era».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://en.wikipedia.org/wiki/Amdahl%27s_law" target="_blank" rel="noopener">Ley de Amdahl <small>la fórmula, sus suposiciones y sus extensiones, con referencias al artículo de 1967, en inglés</small></a><a class="vid" href="http://johngustafson.net/pubs/pub13/amdahl.htm" target="_blank" rel="noopener">Reevaluating Amdahl's Law <small>el artículo original de Gustafson, publicado por su autor, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Gustafson%27s_law" target="_blank" rel="noopener">Ley de Gustafson <small>la fórmula y su relación con la de Amdahl, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Karp%E2%80%93Flatt_metric" target="_blank" rel="noopener">Métrica de Karp y Flatt <small>cómo estimar la fracción secuencial a partir de tiempos medidos, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Analysis_of_parallel_algorithms" target="_blank" rel="noopener">Análisis de algoritmos paralelos <small>trabajo, profundidad y el teorema de Brent, en inglés</small></a><a class="vid" href="https://ocw.mit.edu/courses/6-172-performance-engineering-of-software-systems-fall-2018/" target="_blank" rel="noopener">Performance Engineering of Software Systems (MIT 6.172) <small>un curso abierto con clases sobre el análisis de algoritmos multihilo, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="02-lab-1"]');
+  const $=id=>raiz.querySelector('#p02a-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const PS=[1,2,4,8,16,32,64,128,256,512,1024];
+  const T={1:126.5,2:65.0,3:43.3,4:35.6,6:29.0,8:22.8};
+  let log=true,med=false;
+  const amd=(p,s,c)=>1/(s+(1-s)/p+c*(p-1));
+  const gus=(p,s)=>s+(1-s)*p;
+  function dibujar(){
+    const s=+$('s').value,P=PS[+$('p').value],c=+$('c').value/100;
+    $('s-o').textContent=nf(s,2);$('p-o').textContent=nf(P,0);$('c-o').textContent=nf(c*100,2)+' %';
+    $('log').setAttribute('aria-pressed',log);$('lin').setAttribute('aria-pressed',!log);$('med').setAttribute('aria-pressed',med);
+    const X0=52,X1=626,YT=14,YB=282;
+    const X=p=>X0+Math.log2(p)/10*(X1-X0);
+    const ymax=1024;
+    const YL=v=>log?YB-(Math.log2(Math.max(v,1)))/10*(YB-YT):YB-Math.min(v,ymax)/ymax*(YB-YT);
+    let g='';
+    for(let k=0;k<=10;k++){const x=X(Math.pow(2,k));g+='<path d="M'+x+' '+YT+'L'+x+' '+YB+'" style="stroke:var(--line);stroke-width:.5;opacity:.6"/><text x="'+x+'" y="'+(YB+16)+'" text-anchor="middle">'+nf(Math.pow(2,k),0)+'</text>';}
+    g+='<text x="'+((X0+X1)/2)+'" y="'+(YB+34)+'" text-anchor="middle">procesadores (P)</text>';
+    const ticks=log?[1,2,4,8,16,32,64,128,256,512,1024]:[0,256,512,768,1024];
+    ticks.forEach(v=>{const y=YL(v);g+='<path d="M'+X0+' '+y+'L'+X1+' '+y+'" style="stroke:var(--line);stroke-width:.5;opacity:.6"/><text x="'+(X0-6)+'" y="'+(y+4)+'" text-anchor="end">'+nf(v,0)+'</text>';});
+    g+='<path d="M'+X0+' '+YB+'L'+X1+' '+YB+'" style="stroke:var(--muted)"/><path d="M'+X0+' '+YT+'L'+X0+' '+YB+'" style="stroke:var(--muted)"/>';
+    const curva=(fn,col,dash,w)=>{let d='';for(let i=0;i<=100;i++){const p=Math.pow(2,10*i/100);d+=(i?'L':'M')+X(p).toFixed(1)+' '+YL(fn(p)).toFixed(1);}return '<path d="'+d+'" style="stroke:'+col+';stroke-width:'+(w||2.2)+';fill:none'+(dash?';stroke-dasharray:6 4':'')+'"/>';};
+    g+=curva(p=>p,'var(--muted)',true,1.6);
+    g+=curva(p=>gus(p,s),'var(--c-enl)',false);
+    g+=curva(p=>amd(p,s,0),'var(--c-fis)',false);
+    if(c>0)g+=curva(p=>amd(p,s,c),'var(--c-apl)',true,2.4);
+    if(med){Object.keys(T).forEach(k=>{const p=+k,v=T[1]/T[p];g+='<circle cx="'+X(p)+'" cy="'+YL(v)+'" r="4.5" style="fill:var(--c-tra-s);stroke:var(--c-tra);stroke-width:2"/>';});}
+    g+='<path d="M'+X(P)+' '+YT+'L'+X(P)+' '+YB+'" style="stroke:var(--ink);stroke-width:1;stroke-dasharray:3 4"/>';
+    [[gus(P,s),'--c-enl'],[amd(P,s,0),'--c-fis']].forEach(([v,col])=>{g+='<circle cx="'+X(P)+'" cy="'+YL(v)+'" r="5" style="fill:var('+col+')"/>';});
+    if(c>0)g+='<circle cx="'+X(P)+'" cy="'+YL(amd(P,s,c))+'" r="4" style="fill:var(--c-apl)"/>';
+    if(s>0)g+='<text x="'+(X1-4)+'" y="'+(YL(1/s)-6)+'" text-anchor="end" class="p02a-b">techo 1/s = '+nf(1/s,1)+'</text>';
+    $('svg').innerHTML=g;
+    const a=amd(P,s,0),gs=gus(P,s);
+    let m='<b>s = '+nf(s,2)+' y P = '+nf(P,0)+'</b>: ';
+    m+='Amdahl da '+nf(a,2)+' veces (eficiencia '+nf(a/P*100,0)+' %)';
+    m+=s>0?'; el techo es 1/s = '+nf(1/s,1)+', y con P = '+nf(P,0)+' ya llegas al '+nf(a/(1/s)*100,0)+' % de él. ':'; con s = 0 no hay techo. ';
+    m+='Gustafson da '+nf(gs,2)+' veces (eficiencia '+nf(gs/P*100,0)+' %): con el tiempo fijo, el problema que resuelves es '+nf(gs,2)+' veces más grande. ';
+    if(c>0){
+      let best=1,bp=1;for(let p=1;p<=1024;p++){const v=amd(p,s,c);if(v>best){best=v;bp=p;}}
+      m+='Con el costo de coordinar, Amdahl baja a '+nf(amd(P,s,c),2)+' y el máximo posible es '+nf(best,2)+' con P = '+nf(bp,0)+': pasado ese punto, más procesadores hacen el programa más lento.';
+    }else if(med)m+='Los puntos morados son el filtro medido: con 8 hilos acelera 5,55, más de lo que daría Amdahl con s = 0,10 (4,71), porque su parte secuencial real es menor.';
+    else m+='Prueba s = 0,10 y P = 8 (Amdahl 4,71, Gustafson 7,30), y después sube P hasta 1.024: Amdahl se queda en 9,91 y Gustafson llega a 921,70.';
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  ['s','p','c'].forEach(k=>$(k).addEventListener('input',dibujar));
+  $('log').addEventListener('click',()=>{log=true;dibujar();});
+  $('lin').addEventListener('click',()=>{log=false;dibujar();});
+  $('med').addEventListener('click',()=>{med=!med;dibujar();});
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="02-lab-2"]');
+  const $=id=>raiz.querySelector('#p02b-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const nn=n=>nf(n,Math.abs(n-Math.round(n))<1e-9?0:2);
+  function preset(k){
+    let L=[];
+    if(k==='arbol'||k==='suma1024'){
+      const N=k==='arbol'?16:1024;let prev=[],n=N/2,c=0;
+      for(let i=0;i<n;i++){L.push('s'+(++c)+' 1');prev.push('s'+c);}
+      while(prev.length>1){const cur=[];for(let i=0;i<prev.length;i+=2){const nm='s'+(++c);L.push(nm+' 1: '+prev[i]+', '+prev[i+1]);cur.push(nm);}prev=cur;}
+    }else if(k==='cadena'){
+      L.push('s1 1');for(let i=2;i<=15;i++)L.push('s'+i+' 1: s'+(i-1));
+    }else if(k==='filtro'){
+      L.push('L 5');const f=[];for(let i=1;i<=10;i++){L.push('f'+i+' 9: L');f.push('f'+i);}L.push('E 5: '+f.join(', '));
+    }else{
+      L=['A 2','B 6: A','C 3: A','D 2: B, C'];
+    }
+    return L.join('\n');
+  }
+  function analizar(txt){
+    const nodos=[],idx={};
+    const lineas=txt.split('\n');
+    for(let i=0;i<lineas.length;i++){
+      const l=lineas[i].trim();if(!l||l[0]==='#')continue;
+      const m=l.match(/^([A-Za-z0-9_]+)\s+(\d+(?:[.,]\d+)?)\s*(?::\s*(.*))?$/);
+      if(!m)return {err:'Línea '+(i+1)+': usa «nombre costo» o «nombre costo: dep1, dep2».'};
+      if(idx[m[1]]!==undefined)return {err:'Línea '+(i+1)+': «'+m[1]+'» ya existe.'};
+      const costo=parseFloat(m[2].replace(',','.'));
+      if(!(costo>0))return {err:'Línea '+(i+1)+': el costo debe ser mayor que 0.'};
+      idx[m[1]]=nodos.length;
+      nodos.push({nombre:m[1],costo:costo,dep:(m[3]||'').split(/[\s,]+/).filter(Boolean),pad:[],hij:[]});
+    }
+    if(!nodos.length)return {err:'Escribe al menos una tarea.'};
+    if(nodos.length>1200)return {err:'Hay demasiadas tareas (máximo 1.200).'};
+    for(let ni=0;ni<nodos.length;ni++){
+      const n=nodos[ni];
+      for(const d of n.dep){if(idx[d]===undefined)return {err:'«'+n.nombre+'» depende de «'+d+'», que no existe.'};
+        if(d===n.nombre)return {err:'«'+n.nombre+'» depende de sí misma.'};
+        n.pad.push(idx[d]);nodos[idx[d]].hij.push(ni);}
+    }
+    const indeg=nodos.map(n=>n.pad.length),orden=[],cola=[];
+    indeg.forEach((d,i)=>{if(d===0)cola.push(i);});
+    while(cola.length){const u=cola.shift();orden.push(u);nodos[u].hij.forEach(v=>{if(--indeg[v]===0)cola.push(v);});}
+    if(orden.length<nodos.length)return {err:'Hay un ciclo: un cálculo no puede depender de sí mismo.'};
+    orden.forEach(u=>{const n=nodos[u];n.nivel=0;n.ef=n.costo;n.pad.forEach(p=>{n.nivel=Math.max(n.nivel,nodos[p].nivel+1);n.ef=Math.max(n.ef,nodos[p].ef+n.costo);});});
+    for(let i=orden.length-1;i>=0;i--){const n=nodos[orden[i]];n.cola=n.costo;n.hij.forEach(h=>{n.cola=Math.max(n.cola,n.costo+nodos[h].cola);});}
+    let trabajo=0,prof=0;nodos.forEach(n=>{trabajo+=n.costo;prof=Math.max(prof,n.ef);});
+    nodos.forEach(n=>{n.crit=Math.abs(n.ef+n.cola-n.costo-prof)<1e-9;});
+    return {nodos:nodos,orden:orden,trabajo:trabajo,prof:prof};
+  }
+  function simular(g,P){
+    const N=g.nodos,faltan=N.map(n=>n.pad.length),listos=[],ini=new Array(N.length),proc=new Array(N.length);
+    N.forEach((n,i)=>{if(faltan[i]===0)listos.push(i);});
+    const libre=new Array(P).fill(0),corre=[];let t=0,hechas=0,fin=0;
+    while(hechas<N.length){
+      listos.sort((a,b)=>N[b].cola-N[a].cola||a-b);
+      for(let p=0;p<P&&listos.length;p++){
+        if(libre[p]<=t+1e-9){const i=listos.shift();ini[i]=t;proc[i]=p;libre[p]=t+N[i].costo;corre.push(i);}
+      }
+      let nt=Infinity;corre.forEach(i=>{const f=ini[i]+N[i].costo;if(f>t+1e-9&&f<nt)nt=f;});
+      if(nt===Infinity)break;
+      t=nt;
+      for(let k=corre.length-1;k>=0;k--){const i=corre[k];if(ini[i]+N[i].costo<=t+1e-9){corre.splice(k,1);hechas++;fin=Math.max(fin,t);
+        N[i].hij.forEach(h=>{if(--faltan[h]===0)listos.push(h);});}}
+    }
+    return {ini:ini,proc:proc,tp:fin};
+  }
+  function dibujarGrafo(g){
+    const N=g.nodos,svg=$('g');
+    if(N.length>60){svg.setAttribute('viewBox','0 0 640 60');svg.innerHTML='<text class="p02b-m" x="320" y="34" text-anchor="middle">El grafo tiene '+nf(N.length,0)+' tareas: son demasiadas para dibujarlas. Las cifras de abajo sí se calculan.</text>';return;}
+    const niveles=[];N.forEach((n,i)=>{(niveles[n.nivel]=niveles[n.nivel]||[]).push(i);});
+    const maxc=Math.max(...niveles.map(l=>l.length));
+    const H=Math.max(150,Math.min(400,maxc*30+30)),W=640;svg.setAttribute('viewBox','0 0 '+W+' '+H);
+    const rad=Math.max(8,Math.min(14,(H-30)/maxc/2.2,(W-60)/niveles.length/2.4));
+    const pos={};
+    niveles.forEach((l,k)=>{
+      if(k>0)l.sort((a,b)=>{const m=i=>N[i].pad.reduce((s,p)=>s+pos[p].y,0)/N[i].pad.length;return m(a)-m(b)||a-b;});
+      l.forEach((i,j)=>{pos[i]={x:30+(niveles.length>1?k*(W-60)/(niveles.length-1):(W-60)/2),y:H/2+(j-(l.length-1)/2)*Math.min(30,(H-30)/Math.max(1,l.length))};});
+    });
+    let s='<defs><marker id="p02b-f" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--muted)"/></marker><marker id="p02b-fc" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker></defs>';
+    N.forEach((n,i)=>{n.pad.forEach(p=>{
+      const a=pos[p],b=pos[i],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1;
+      const cr=N[p].crit&&n.crit&&Math.abs(N[p].ef-(n.ef-n.costo))<1e-9;
+      s+='<path d="M'+(a.x+dx/d*rad).toFixed(1)+' '+(a.y+dy/d*rad).toFixed(1)+'L'+(b.x-dx/d*(rad+3)).toFixed(1)+' '+(b.y-dy/d*(rad+3)).toFixed(1)+'" style="stroke:'+(cr?'var(--c-fis)':'var(--muted)')+';stroke-width:'+(cr?2:1)+';opacity:'+(cr?1:.6)+';fill:none" marker-end="url(#'+(cr?'p02b-fc':'p02b-f')+')"/>';
+    });});
+    N.forEach((n,i)=>{const q=pos[i];
+      s+='<circle cx="'+q.x.toFixed(1)+'" cy="'+q.y.toFixed(1)+'" r="'+rad+'" style="fill:'+(n.crit?'var(--c-fis-s)':'var(--c-tra-s)')+';stroke:'+(n.crit?'var(--c-fis)':'var(--c-tra)')+';stroke-width:2"><title>'+n.nombre+' (costo '+nn(n.costo)+')</title></circle>';
+      if(n.nombre.length<=3&&rad>=10)s+='<text x="'+q.x.toFixed(1)+'" y="'+(q.y+3.5).toFixed(1)+'" text-anchor="middle">'+n.nombre+'</text>';
+    });
+    svg.innerHTML=s;
+  }
+  function dibujarGantt(g,P,sim){
+    const svg=$('gantt'),N=g.nodos;
+    if(N.length>80){svg.setAttribute('viewBox','0 0 640 50');svg.innerHTML='<text class="p02b-m" x="320" y="30" text-anchor="middle">Con tantas tareas no se dibuja la ejecución; sí se simuló: dura '+nn(sim.tp)+'.</text>';return;}
+    const filas=Math.min(P,16),H=filas*24+36,W=640,X0=62,XW=W-X0-14;svg.setAttribute('viewBox','0 0 '+W+' '+H);
+    let s='';
+    for(let p=0;p<filas;p++){s+='<text class="p02b-m" x="'+(X0-8)+'" y="'+(p*24+18)+'" text-anchor="end">proc. '+p+'</text><path d="M'+X0+' '+(p*24+22)+'L'+(X0+XW)+' '+(p*24+22)+'" style="stroke:var(--line);stroke-width:.5"/>';}
+    N.forEach((n,i)=>{const x=X0+sim.ini[i]/sim.tp*XW,w=n.costo/sim.tp*XW,y=sim.proc[i]*24+3;
+      s+='<rect x="'+x.toFixed(1)+'" y="'+y+'" width="'+Math.max(w-1.5,1).toFixed(1)+'" height="19" rx="3" style="fill:'+(n.crit?'var(--c-fis-s)':'var(--c-tra-s)')+';stroke:'+(n.crit?'var(--c-fis)':'var(--c-tra)')+';stroke-width:1.5"><title>'+n.nombre+': de '+nn(sim.ini[i])+' a '+nn(sim.ini[i]+n.costo)+'</title></rect>';
+      if(w>n.nombre.length*6+4)s+='<text x="'+(x+w/2-.7).toFixed(1)+'" y="'+(y+13)+'" text-anchor="middle">'+n.nombre+'</text>';});
+    const paso=sim.tp<=12?1:(sim.tp<=60?5:(sim.tp<=300?25:100));
+    for(let t=0;t<=sim.tp+1e-9;t+=paso){const x=X0+t/sim.tp*XW;s+='<text class="p02b-m" x="'+x+'" y="'+(filas*24+18)+'" text-anchor="middle">'+nn(t)+'</text>';}
+    s+='<text class="p02b-m" x="'+(X0+XW)+'" y="'+(filas*24+32)+'" text-anchor="end">tiempo</text>';
+    svg.innerHTML=s;
+  }
+  function recalcular(){
+    const P=+$('p').value;$('p-o').textContent=P;
+    const g=analizar($('ta').value);
+    if(g.err){$('err').textContent=g.err;return;}
+    $('err').textContent='';
+    const sim=simular(g,P),T1=g.trabajo,Ti=g.prof;
+    dibujarGrafo(g);dibujarGantt(g,P,sim);
+    const bri=T1/P+Ti,inf=Math.max(T1/P,Ti),par=T1/Ti;
+    let m='<b>'+nf(g.nodos.length,0)+' tareas</b>: trabajo T₁ = '+nn(T1)+', profundidad T∞ = '+nn(Ti)+', paralelismo T₁/T∞ = '+nf(par,2)+'. ';
+    m+='<b>Con P = '+P+'</b>: la ejecución voraz tarda '+nn(sim.tp)+' (aceleración '+nf(T1/sim.tp,2)+', eficiencia '+nf(T1/sim.tp/P*100,0)+' %). Está entre la cota inferior máx(T₁/P, T∞) = '+nn(inf)+' y la cota de Brent T₁/P + T∞ = '+nn(bri)+'. ';
+    if(P>par)m+='Pides más procesadores ('+P+') que el paralelismo disponible ('+nf(par,2)+'): ya no hay tareas para todos y la profundidad manda.';
+    else if(P*4<=par)m+='Hay mucho más paralelismo que procesadores: la aceleración se acerca a P.';
+    else m+='Tienes menos procesadores que el paralelismo, pero no mucho menos: el reparto en trozos enteros todavía deja huecos.';
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  $('pre').addEventListener('change',()=>{$('ta').value=preset($('pre').value);recalcular();});
+  $('ta').addEventListener('input',recalcular);
+  $('p').addEventListener('input',recalcular);
+  $('ta').value=preset('arbol');recalcular();
+})();
+</script>
+</body>
+</html>

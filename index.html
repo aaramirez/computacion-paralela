@@ -39,7 +39,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 <section>
   <h2>Cómo usar este curso</h2>
   <div class="prose">
-    <p><b>Estado.</b> El curso está en preparación. La <a href="temario.html">tabla de contenido</a> ya tiene los 12 capítulos con sus secciones y sus laboratorios, y está en revisión.</p>
+    <p><b>Estado.</b> Curso completo: los 12 capítulos tienen sus laboratorios, diagramas y prácticas. Empieza por la <a href="temario.html">tabla de contenido</a> o por el primer capítulo.</p>
     <p><b>Para quién es.</b> Para estudiantes de computación y para quien programa y quiere que su código use todo el hardware. Conviene leer C o un lenguaje parecido y conocer el procesador y la caché, que están en Arquitectura del computador, y los hilos y los cerrojos, que están en Sistemas operativos. Para la última parte ayuda haber visto una red neuronal entrenarse en Aprendizaje profundo.</p>
     <p><b>Cómo está hecho.</b> Dos programas recorren el curso: un filtro de desenfoque sobre una foto y una multiplicación de matrices. Empiezan en un solo hilo y se aceleran con la localidad, con hilos, con SIMD, en la GPU y en varias máquinas; cada capítulo mide el tiempo y lo ubica en el modelo *roofline*. Los laboratorios corren en el navegador, con WebGPU donde hay GPU, y las prácticas usan compiladores y herramientas gratuitas en Linux, macOS y Windows, con una pestaña por sistema.</p>
   </div>
@@ -53,33 +53,33 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
 <details class="stage" id="parte-1" open><summary><h2><span class="pn">Parte 1</span> Por qué y cuánto</h2><span class="cuenta" data-etapa-cuenta="1"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="por-que-paralelo"><span class="n">01</span><b>Por qué todo se volvió paralelo</b><p>El fin de la escala de Dennard, el muro de potencia, la taxonomía de Flynn y los dos programas del curso.</p></div>
-    <div class="mod soon" data-id="leyes-del-rendimiento"><span class="n">02</span><b>Amdahl, Gustafson y el modelo de trabajo y profundidad</b><p>Cuánto acelera un programa: aceleración, eficiencia, escalado fuerte y débil, y el teorema de Brent.</p></div>
-    <div class="mod soon" data-id="memoria-y-localidad"><span class="n">03</span><b>La jerarquía de memoria y el modelo *roofline*</b><p>Localidad, bloques, intensidad aritmética y el modelo *roofline*: por qué casi todo programa espera a la memoria.</p></div>
+    <a class="mod" data-id="por-que-paralelo" href="01-por-que-paralelo.html"><span class="n">01</span><b>Por qué todo se volvió paralelo</b><p>El fin de la escala de Dennard, el muro de potencia, la taxonomía de Flynn y los dos programas del curso.</p></a>
+    <a class="mod" data-id="leyes-del-rendimiento" href="02-leyes-del-rendimiento.html"><span class="n">02</span><b>Amdahl, Gustafson y el modelo de trabajo y profundidad</b><p>Cuánto acelera un programa: aceleración, eficiencia, escalado fuerte y débil, y el teorema de Brent.</p></a>
+    <a class="mod" data-id="memoria-y-localidad" href="03-memoria-y-localidad.html"><span class="n">03</span><b>La jerarquía de memoria y el modelo *roofline*</b><p>Localidad, bloques, intensidad aritmética y el modelo *roofline*: por qué casi todo programa espera a la memoria.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-2" open><summary><h2><span class="pn">Parte 2</span> Memoria compartida en la CPU</h2><span class="cuenta" data-etapa-cuenta="2"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="coherencia-y-consistencia"><span class="n">04</span><b>Coherencia de cachés y modelos de memoria</b><p>MESI, la consistencia secuencial de Lamport, TSO, modelos relajados, barreras, atómicos y la falsa compartición.</p></div>
-    <div class="mod soon" data-id="hilos-y-openmp"><span class="n">05</span><b>Hilos y OpenMP: bifurcar y unir</b><p>El modelo *fork-join*, los bucles paralelos, la planificación de iteraciones, las reducciones, las tareas y el robo de trabajo.</p></div>
-    <div class="mod soon" data-id="simd"><span class="n">06</span><b>SIMD: una instrucción, muchos datos</b><p>Registros vectoriales, SSE, AVX y NEON, autovectorización, intrínsecos y la organización de los datos.</p></div>
-    <div class="mod soon" data-id="algoritmos-paralelos"><span class="n">07</span><b>Patrones y algoritmos paralelos</b><p>Mapa, reducción, prefijo (*scan*), plantilla (*stencil*) y ordenamiento paralelo, con su trabajo y su profundidad.</p></div>
+    <a class="mod" data-id="coherencia-y-consistencia" href="04-coherencia-y-consistencia.html"><span class="n">04</span><b>Coherencia de cachés y modelos de memoria</b><p>MESI, la consistencia secuencial de Lamport, TSO, modelos relajados, barreras, atómicos y la falsa compartición.</p></a>
+    <a class="mod" data-id="hilos-y-openmp" href="05-hilos-y-openmp.html"><span class="n">05</span><b>Hilos y OpenMP: bifurcar y unir</b><p>El modelo fork-join, los bucles paralelos, la planificación de iteraciones, las reducciones, las tareas y el robo de trabajo.</p></a>
+    <a class="mod" data-id="simd" href="06-simd.html"><span class="n">06</span><b>SIMD: una instrucción, muchos datos</b><p>Registros vectoriales, SSE, AVX y NEON, autovectorización, intrínsecos y la organización de los datos.</p></a>
+    <a class="mod" data-id="algoritmos-paralelos" href="07-algoritmos-paralelos.html"><span class="n">07</span><b>Patrones y algoritmos paralelos</b><p>Mapa, reducción, prefijo (*scan*), plantilla (*stencil*) y ordenamiento paralelo, con su trabajo y su profundidad.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-3" open><summary><h2><span class="pn">Parte 3</span> La GPU</h2><span class="cuenta" data-etapa-cuenta="3"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="gpu-por-dentro"><span class="n">08</span><b>La GPU por dentro</b><p>Multiprocesadores, *warps* y SIMT, divergencia, ocupación y la jerarquía de memoria de la GPU.</p></div>
-    <div class="mod soon" data-id="cuda-y-webgpu"><span class="n">09</span><b>Programar la GPU: CUDA y WebGPU</b><p>*Kernels*, la malla de bloques e hilos, memoria compartida, acceso coalescido y *compute shaders* en WGSL.</p></div>
-    <div class="mod soon" data-id="multiplicacion-de-matrices"><span class="n">10</span><b>Una multiplicación de matrices, optimizada paso a paso</b><p>De la versión ingenua al 80 % del pico de la GPU: bloques en memoria compartida, bloques por registro y núcleos tensoriales.</p></div>
+    <a class="mod" data-id="gpu-por-dentro" href="08-gpu-por-dentro.html"><span class="n">08</span><b>La GPU por dentro</b><p>Multiprocesadores, *warps* y SIMT, divergencia, ocupación y la jerarquía de memoria de la GPU.</p></a>
+    <a class="mod" data-id="cuda-y-webgpu" href="09-cuda-y-webgpu.html"><span class="n">09</span><b>Programar la GPU: CUDA y WebGPU</b><p>*Kernels*, la malla de bloques e hilos, memoria compartida, acceso coalescido y *compute shaders* en WGSL.</p></a>
+    <a class="mod" data-id="multiplicacion-de-matrices" href="10-multiplicacion-de-matrices.html"><span class="n">10</span><b>Una multiplicación de matrices, optimizada paso a paso</b><p>De la versión ingenua al 94 % de cuBLAS: coalescencia, bloques en memoria compartida y en registros; aparte, los núcleos tensoriales cambian el techo.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-4" open><summary><h2><span class="pn">Parte 4</span> Muchas máquinas</h2><span class="cuenta" data-etapa-cuenta="4"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="mpi"><span class="n">11</span><b>Memoria distribuida y MPI</b><p>Paso de mensajes, operaciones colectivas, el *allreduce* en anillo y el modelo de costo de la comunicación.</p></div>
-    <div class="mod soon" data-id="paralelismo-en-ia"><span class="n">12</span><b>Paralelismo en el entrenamiento de modelos de IA</b><p>Paralelismo de datos, de tensores y de *pipeline*, ZeRO y FSDP, precisión mixta y la comunicación entre GPU.</p></div>
+    <a class="mod" data-id="mpi" href="11-mpi.html"><span class="n">11</span><b>Memoria distribuida y MPI</b><p>Paso de mensajes, operaciones colectivas, el *allreduce* en anillo y el modelo de costo de la comunicación.</p></a>
+    <a class="mod" data-id="paralelismo-en-ia" href="12-paralelismo-en-ia.html"><span class="n">12</span><b>Paralelismo en el entrenamiento de modelos de IA</b><p>Paralelismo de datos, de tensores y de *pipeline*, ZeRO y FSDP, precisión mixta y la comunicación entre GPU.</p></a>
   </div>
 </details>
 

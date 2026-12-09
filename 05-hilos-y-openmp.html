@@ -1,0 +1,837 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hilos y OpenMP · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="hilos-y-openmp">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 05 DE 12</span><h1>Hilos y OpenMP: bifurcar y unir</h1><p class="lede">El filtro de desenfoque tarda unos 160 ms en un hilo, y casi todo ese tiempo se va en un bucle cuyas iteraciones no dependen unas de otras. Este capítulo lo reparte entre los núcleos con una sola línea, #pragma omp parallel for, y explica lo que hay debajo: el modelo bifurcar y unir, qué variables se comparten, cómo se reparten las iteraciones cuando unas cuestan más que otras, por qué una suma paralela necesita una reducción y cómo el robo de trabajo mantiene ocupados a todos los hilos. Al final mide la aceleración real, 3,55 con 4 hilos, y la compara con lo que predecía Amdahl.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>El modelo <i>fork-join</i></h2><div class="prose"><p>Los capítulos anteriores midieron y explicaron. Este escribe código: usa los núcleos de la máquina. Un <b>hilo</b> (<i>thread</i>) es una línea de ejecución dentro de un proceso, con su propia pila y sus registros, pero compartiendo con los demás hilos la memoria del programa. Qué es un hilo por dentro, cómo lo crea el sistema operativo (<code>pthread_create</code> en Linux y macOS, <code>clone</code> en el núcleo de Linux) y cómo lo planifica está en el <a href="https://aaramirez.github.io/sistemas-operativos/04-hilos.html" target="_blank" rel="noopener">capítulo de hilos de Sistemas operativos</a>. Aquí importa otra pregunta: dado un programa con un bucle largo, ¿cómo se reparte entre hilos sin escribir a mano cada <code>pthread_create</code>?</p></div><div class="analogia"><b>Imagínalo así</b><p>Un maestro de obra tiene que pintar un edificio de cuatro pisos. Trabaja solo mientras compra la pintura y prepara las paredes. Cuando llega el momento de pintar, llama a tres pintores más: cada uno toma un piso, y el maestro toma el cuarto. Ninguno pasa a la fase siguiente hasta que los cuatro terminaron, porque el yeso no se puede aplicar sobre pintura húmeda. Al final los pintores se van, y el maestro sigue solo con la entrega de llaves. Esa forma de trabajar, un hilo que se <b>bifurca</b> en varios y luego los <b>une</b>, es el modelo más usado en la programación de memoria compartida.</p></div><div class="prose"><p>El modelo se llama <b>bifurcar y unir</b> (<i>fork-join</i>; Melvin Conway lo describió en 1963 para multiprocesadores, y no debe confundirse con la llamada <code>fork</code> de Unix, que copia un proceso). El programa empieza con un solo hilo, el <b>hilo maestro</b> (<i>master thread</i>). Al llegar a una <b>región paralela</b> (<i>parallel region</i>) hace el <i>fork</i>: aparece un <b>equipo</b> (<i>team</i>) de hilos, todos ejecutan la región, y al final hay una <b>barrera</b> (<i>barrier</i>), un punto donde cada hilo espera hasta que los demás llegaron. Después del <i>join</i> los hilos extra vuelven a dormir y solo el maestro sigue. Entre una región y la siguiente el programa vuelve a ser secuencial, y esa parte secuencial es exactamente la fracción <i>s</i> de la ley de Amdahl del <a href="02-leyes-del-rendimiento.html">capítulo 2</a>.</p></div><figure class="fig fig-flujo" id="05-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Diagrama de secuencia del modelo fork-join con cuatro hilos. El hilo maestro ejecuta la parte secuencial (leer la foto). Al llegar a parallel for, hace el fork: despierta a los hilos 1, 2 y 3. Los cuatro hilos procesan franjas de 270 filas cada uno: filas 0 a 269, 270 a 539, 540 a 809 y 810 a 1079. Los que terminan antes esperan en la barrera implícita al final del bucle. Después del join solo sigue el hilo maestro, que escribe el resultado, otra parte secuencial." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d1-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d1-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d1-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d1-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d1-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">FORK-JOIN: EL FILTRO CON 4 HILOS</text>
+<rect x="40" y="40" width="140" height="34" rx="8" class="c-tra"/>
+<text x="110" y="62" class="t t-b" text-anchor="middle">Hilo 0 (maestro)</text>
+<path d="M110 74L110 462" class="vida"/>
+<rect x="200" y="40" width="140" height="34" rx="8" class="caja"/>
+<text x="270" y="62" class="t t-b" text-anchor="middle">Hilo 1</text>
+<path d="M270 74L270 462" class="vida"/>
+<rect x="360" y="40" width="140" height="34" rx="8" class="caja"/>
+<text x="430" y="62" class="t t-b" text-anchor="middle">Hilo 2</text>
+<path d="M430 74L430 462" class="vida"/>
+<rect x="520" y="40" width="140" height="34" rx="8" class="caja"/>
+<text x="590" y="62" class="t t-b" text-anchor="middle">Hilo 3</text>
+<path d="M590 74L590 462" class="vida"/>
+<rect x="102" y="90" width="16" height="50" rx="3" class="c-tra"/>
+<text x="126" y="108" class="t t-s" text-anchor="start">lee la foto, prepara sal</text>
+<text x="126" y="124" class="t t-s t-m" text-anchor="start">(parte secuencial)</text>
+<path d="M118 170L262 170" class="ln s-red" style="stroke-width:2" marker-end="url(#a05d1-red)"/>
+<path d="M118 170L422 170" class="ln s-red" style="stroke-width:2" marker-end="url(#a05d1-red)"/>
+<path d="M118 170L582 170" class="ln s-red" style="stroke-width:2" marker-end="url(#a05d1-red)"/>
+<text x="350" y="162" class="t t-s t-b" text-anchor="middle">① fork: despierta al equipo en #pragma omp parallel for</text>
+<rect x="102" y="190" width="16" height="96" rx="3" class="c-enl"/>
+<text x="124" y="210" class="t t-s" text-anchor="start">filas 0–269</text>
+<rect x="102" y="286" width="16" height="14" rx="3" class="caja" stroke-dasharray="3 3"/>
+<rect x="262" y="190" width="16" height="84" rx="3" class="c-enl"/>
+<text x="284" y="210" class="t t-s" text-anchor="start">filas 270–539</text>
+<rect x="262" y="274" width="16" height="26" rx="3" class="caja" stroke-dasharray="3 3"/>
+<rect x="422" y="190" width="16" height="110" rx="3" class="c-enl"/>
+<text x="444" y="210" class="t t-s" text-anchor="start">filas 540–809</text>
+<rect x="582" y="190" width="16" height="90" rx="3" class="c-enl"/>
+<text x="604" y="210" class="t t-s" text-anchor="start">filas 810–1079</text>
+<rect x="582" y="280" width="16" height="20" rx="3" class="caja" stroke-dasharray="3 3"/>
+<text x="284" y="230" class="t t-s t-m" text-anchor="start">270 filas × 1.920 píxeles</text>
+<text x="444" y="250" class="t t-s t-m" text-anchor="start">el último en terminar</text>
+<path d="M60 312L700 312" class="ln ln-d s-apl" style="stroke-width:2"/>
+<text x="700" y="328" class="t t-s t-b" text-anchor="end">② barrera implícita: nadie pasa hasta que todos llegaron</text>
+<text x="700" y="343" class="t t-s t-m" text-anchor="end">(los rectángulos de trazos son tiempo ocioso)</text>
+<path d="M262 376L118 376" class="ln s-fis" style="stroke-width:2" marker-end="url(#a05d1-fis)"/>
+<path d="M422 376L118 376" class="ln s-fis" style="stroke-width:2" marker-end="url(#a05d1-fis)"/>
+<path d="M582 376L118 376" class="ln s-fis" style="stroke-width:2" marker-end="url(#a05d1-fis)"/>
+<text x="350" y="368" class="t t-s t-b" text-anchor="middle">③ join: los hilos 1 a 3 se duermen; sigue el maestro</text>
+<rect x="102" y="392" width="16" height="50" rx="3" class="c-tra"/>
+<text x="126" y="410" class="t t-s" text-anchor="start">escribe el resultado</text>
+<text x="126" y="426" class="t t-s t-m" text-anchor="start">(parte secuencial)</text>
+</svg></div><figcaption><b>El filtro con el modelo <i>fork-join</i>.</b> Cuatro hilos en columnas; el tiempo corre hacia abajo. El maestro lee la foto (parte secuencial). ① En <code>#pragma omp parallel for</code> hace el <i>fork</i> y despierta a los hilos 1 a 3. Cada hilo procesa 270 filas de las 1.080: filas 0 a 269, 270 a 539, 540 a 809 y 810 a 1079. ② Los que terminan antes esperan en la barrera implícita (los rectángulos de trazos son tiempo ocioso): el hilo 2 es el último. ③ Tras el <i>join</i> solo sigue el maestro, que escribe el resultado.</figcaption></figure><div class="prose"><p>Crear un hilo del sistema operativo cuesta del orden de cien microsegundos en Windows (el capítulo 2 midió unos 140), menos en Linux: demasiado para hacerlo en cada región. Por eso los entornos de ejecución de OpenMP crean el equipo una sola vez y lo mantienen: los hilos esperan, girando un momento y después dormidos (lo controla <code>OMP_WAIT_POLICY</code>), hasta la siguiente región. Bifurcar y unir queda en el orden de microsegundos y pesa solo si la región es muy corta: es uno de los costos que las leyes del capítulo 2 no ven.</p></div></section>
+<section><h2>OpenMP: <code>parallel</code>, <code>for</code> y las variables compartidas y privadas</h2><div class="prose"><p><b>OpenMP</b> (<i>Open Multi-Processing</i>) es un estándar para programar memoria compartida en C, C++ y Fortran. Lo definió en 1997 un consorcio de fabricantes de procesadores y de compiladores, y hoy lo mantiene la <i>OpenMP Architecture Review Board</i>. Se escribe con <b>directivas</b> (<i>pragmas</i>): líneas que empiezan con <code>#pragma omp</code> y le piden al compilador que haga el trabajo de crear hilos y repartir iteraciones. Su virtud es que un compilador sin OpenMP <b>ignora</b> las directivas y produce un programa secuencial que da el mismo resultado: el mismo archivo sirve para las dos versiones.</p><p>La directiva básica es <code>parallel</code>: ejecuta el bloque siguiente en todos los hilos del equipo.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;omp.h&gt;</span>
+<span class="ln">#include &lt;stdio.h&gt;</span>
+<span class="ln"></span>
+<span class="ln">int main(void) {</span>
+<span class="ln">    printf("antes: un solo hilo\n");</span>
+<span class="ln">    #pragma omp parallel</span>
+<span class="ln">    {</span>
+<span class="ln">        printf("hola desde el hilo %d de %d\n", omp_get_thread_num(), omp_get_num_threads());</span>
+<span class="ln">    }</span>
+<span class="ln">    printf("después: otra vez un solo hilo\n");</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Con 4 hilos imprime cuatro líneas «hola», en un orden que cambia de una corrida a otra. La cantidad de hilos sale de la variable de entorno <code>OMP_NUM_THREADS</code> (por omisión, el número de hilos lógicos del equipo: 8 en el equipo de referencia) o de la cláusula <code>num_threads(4)</code>.</p><p>Repetir el mismo código en todos los hilos sirve de poco. Lo útil es repartir las iteraciones de un bucle, y para eso están <code>for</code> y su forma abreviada <code>parallel for</code>: cada hilo recibe un trozo del rango de iteraciones. Es lo que usa el filtro.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    float escala = 1.0f / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">    #pragma omp parallel for</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float suma = 0.0f;</span>
+<span class="ln">            for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">                int yy = limitar(y + dy, 0, alto - 1);</span>
+<span class="ln">                for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">                    int xx = limitar(x + dx, 0, ancho - 1);</span>
+<span class="ln">                    suma += ent[yy * ancho + xx];</span>
+<span class="ln">                }</span>
+<span class="ln">            }</span>
+<span class="ln">            sal[y * ancho + x] = suma * escala;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Para que el compilador acepte el bucle, debe tener forma <b>canónica</b>: una variable entera que va de un inicio a un fin con un paso fijo, sin <code>break</code> y con un número de iteraciones conocido al entrar. Y las iteraciones deben ser independientes: aquí, cada fila <code>y</code> escribe solo en su propia fila de <code>sal</code> y lee <code>ent</code>, que nadie modifica. Si una iteración necesitara el resultado de la anterior, la directiva produciría un programa incorrecto, y OpenMP no lo avisa: la responsabilidad es de quien escribe el <code>pragma</code>.</p><p>La segunda pregunta es de quién es cada variable. OpenMP distingue dos clases. Una variable <b>compartida</b> (<i>shared</i>) es una sola copia que ven todos los hilos; una <b>privada</b> (<i>private</i>), una copia por hilo. La regla por omisión es sencilla: las variables declaradas <b>antes</b> de la región son compartidas, y las declaradas <b>dentro</b> son privadas, igual que la variable del bucle paralelo.</p></div><figure class="fig fig-esquema" id="05-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Esquema de la memoria del filtro con cuatro hilos. Arriba, la zona compartida con las dos imágenes ent y sal de 7,91 MiB cada una y los valores ancho, alto, r y escala, que los cuatro hilos leen. Abajo, la pila privada de cada hilo con sus variables y, x, suma, dy y dx, que son copias propias. Un recuadro de advertencia muestra el error típico: si suma se declara fuera del bucle paralelo, queda en la zona compartida y los cuatro hilos la pisan." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d2-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d2-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d2-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">QUÉ SE COMPARTE Y QUÉ ES PRIVADO EN EL FILTRO</text>
+<rect x="30" y="40" width="800" height="150" rx="10" class="c-tra"/>
+<text x="430" y="62" class="t t-b" text-anchor="middle">Memoria compartida: el montículo y las variables declaradas antes del bucle</text>
+<rect x="50" y="80" width="170" height="50" rx="4" class="caja"/>
+<text x="135" y="102" class="t t-b t-mono" text-anchor="middle">ent</text>
+<text x="135" y="120" class="t t-s t-m" text-anchor="middle">7,91 MiB, solo se lee</text>
+<rect x="240" y="80" width="250" height="50" rx="4" class="caja"/>
+<text x="365" y="102" class="t t-b t-mono" text-anchor="middle">sal</text>
+<text x="365" y="120" class="t t-s t-m" text-anchor="middle">7,91 MiB, cada hilo escribe sus filas</text>
+<rect x="510" y="80" width="150" height="50" rx="4" class="caja"/>
+<text x="585" y="102" class="t t-b t-mono" text-anchor="middle">ancho, alto, r</text>
+<text x="585" y="120" class="t t-s t-m" text-anchor="middle">se leen</text>
+<rect x="680" y="80" width="140" height="50" rx="4" class="caja"/>
+<text x="750" y="102" class="t t-b t-mono" text-anchor="middle">escala</text>
+<text x="750" y="120" class="t t-s t-m" text-anchor="middle">1/81, se lee</text>
+<rect x="50" y="142" width="250" height="36" rx="4" class="c-apl"/>
+<text x="175" y="158" class="t t-s t-b t-mono" text-anchor="middle">suma (si se declara aquí)</text>
+<text x="175" y="172" class="t t-s k-apl" text-anchor="middle">los 4 hilos la pisan: carrera</text>
+<rect x="30" y="250" width="170" height="150" rx="4" class="caja"/>
+<text x="115" y="272" class="t t-b" text-anchor="middle">Pila privada del hilo 0</text>
+<rect x="42" y="284" width="146" height="28" rx="4" class="c-fis"/>
+<text x="115" y="303" class="t t-s t-mono" text-anchor="middle">y = 0 … 269</text>
+<rect x="42" y="318" width="146" height="28" rx="4" class="c-fis"/>
+<text x="115" y="337" class="t t-s t-mono" text-anchor="middle">x, dy, dx, yy, xx</text>
+<rect x="42" y="352" width="146" height="28" rx="4" class="c-enl"/>
+<text x="115" y="371" class="t t-s t-mono" text-anchor="middle">suma = 0,0 (propia)</text>
+<path d="M115 250L115 196" class="ln s-tra" marker-end="url(#a05d2-tra)"/>
+<rect x="240" y="250" width="170" height="150" rx="4" class="caja"/>
+<text x="325" y="272" class="t t-b" text-anchor="middle">Pila privada del hilo 1</text>
+<rect x="252" y="284" width="146" height="28" rx="4" class="c-fis"/>
+<text x="325" y="303" class="t t-s t-mono" text-anchor="middle">y = 270 … 539</text>
+<rect x="252" y="318" width="146" height="28" rx="4" class="c-fis"/>
+<text x="325" y="337" class="t t-s t-mono" text-anchor="middle">x, dy, dx, yy, xx</text>
+<rect x="252" y="352" width="146" height="28" rx="4" class="c-enl"/>
+<text x="325" y="371" class="t t-s t-mono" text-anchor="middle">suma = 0,0 (propia)</text>
+<path d="M325 250L325 196" class="ln s-tra" marker-end="url(#a05d2-tra)"/>
+<rect x="450" y="250" width="170" height="150" rx="4" class="caja"/>
+<text x="535" y="272" class="t t-b" text-anchor="middle">Pila privada del hilo 2</text>
+<rect x="462" y="284" width="146" height="28" rx="4" class="c-fis"/>
+<text x="535" y="303" class="t t-s t-mono" text-anchor="middle">y = 540 … 809</text>
+<rect x="462" y="318" width="146" height="28" rx="4" class="c-fis"/>
+<text x="535" y="337" class="t t-s t-mono" text-anchor="middle">x, dy, dx, yy, xx</text>
+<rect x="462" y="352" width="146" height="28" rx="4" class="c-enl"/>
+<text x="535" y="371" class="t t-s t-mono" text-anchor="middle">suma = 0,0 (propia)</text>
+<path d="M535 250L535 196" class="ln s-tra" marker-end="url(#a05d2-tra)"/>
+<rect x="660" y="250" width="170" height="150" rx="4" class="caja"/>
+<text x="745" y="272" class="t t-b" text-anchor="middle">Pila privada del hilo 3</text>
+<rect x="672" y="284" width="146" height="28" rx="4" class="c-fis"/>
+<text x="745" y="303" class="t t-s t-mono" text-anchor="middle">y = 810 … 1079</text>
+<rect x="672" y="318" width="146" height="28" rx="4" class="c-fis"/>
+<text x="745" y="337" class="t t-s t-mono" text-anchor="middle">x, dy, dx, yy, xx</text>
+<rect x="672" y="352" width="146" height="28" rx="4" class="c-enl"/>
+<text x="745" y="371" class="t t-s t-mono" text-anchor="middle">suma = 0,0 (propia)</text>
+<path d="M745 250L745 196" class="ln s-tra" marker-end="url(#a05d2-tra)"/>
+<text x="430" y="224" class="t t-s t-m" text-anchor="middle">cada hilo lee la zona compartida y solo escribe en ella sus propias filas de sal</text>
+<rect x="30" y="420" width="800" height="38" rx="4" class="caja"/>
+<text x="430" y="444" class="t t-s" text-anchor="middle">Regla: lo que se declara dentro del bucle paralelo es privado; lo declarado fuera es compartido salvo que se diga lo contrario.</text>
+</svg></div><figcaption><b>Qué se comparte y qué es privado en el filtro.</b> Arriba, la zona compartida: las imágenes <code>ent</code> y <code>sal</code> (7,91 MiB cada una), <code>ancho</code>, <code>alto</code>, <code>r</code> y <code>escala</code>, que los hilos solo leen, salvo las filas de <code>sal</code> que cada uno escribe. Abajo, la pila privada de cada hilo, con su rango de filas <code>y</code> y sus variables <code>x</code>, <code>dy</code>, <code>dx</code> y <code>suma</code>. El recuadro rojo muestra el error típico: si <code>suma</code> se declarara fuera del bucle, estaría en la zona compartida y los cuatro hilos la pisarían.</figcaption></figure><div class="prose"><p>Ese error merece verse en código, porque el programa compila, corre y da resultados erróneos sin avisar. Es una <b>condición de carrera</b> de datos (<i>data race</i>), la misma del <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">capítulo de sincronización de Sistemas operativos</a>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">float suma;                        // declarada fuera: compartida</span>
+<span class="ln">#pragma omp parallel for</span>
+<span class="ln">for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">    for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">        suma = 0.0f;               // ¡todos los hilos escriben la misma variable!</span>
+<span class="ln">        /* ... */</span>
+<span class="ln">        sal[y * ancho + x] = suma * escala;</span>
+<span class="ln">    }</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La solución es declararla dentro, como en el programa original, o pedirla privada con <code>private(suma)</code>. Una buena costumbre es escribir <code>default(none)</code>, que obliga a declarar la clase de cada variable (<code>shared(...)</code>, <code>private(...)</code>, <code>firstprivate(...)</code>, esta última una copia privada que parte con el valor que tenía la variable original) y convierte un olvido en un error de compilación.</p></div></section>
+<section><h2>Planificación de iteraciones: estática, dinámica y guiada, y el desbalance de carga</h2><div class="prose"><p>Falta decidir qué iteraciones hace cada hilo: es la <b>planificación</b> (<i>scheduling</i>), que controla la cláusula <code>schedule</code>, y importa cuando las iteraciones no cuestan lo mismo.</p></div><div class="analogia"><b>Imagínalo así</b><p>Cuatro lavaplatos tienen que lavar 16 pilas de platos, y la pila número <i>i</i> tiene <i>i</i> platos: la primera, uno; la última, dieciséis. Si el jefe reparte las pilas por adelantado, de cuatro en cuatro, el primer lavaplatos termina con 10 platos lavados y el cuarto con 58: los otros tres esperan casi todo el tiempo. Si el jefe reparte las pilas de una en una, a quien se desocupe primero, todos terminan casi a la vez. Pero entonces cada pila exige un viaje hasta el jefe, y ese viaje también cuesta.</p></div><div class="prose"><p>Las tres planificaciones de OpenMP son:</p><ul><li><b>Estática</b> (<i>static</i>): las iteraciones se reparten antes de empezar, en bloques consecutivos del mismo tamaño (<code>schedule(static)</code>) o a razón de un trozo de <i>k</i> iteraciones por turno, en ronda (<code>schedule(static, k)</code>). No cuesta nada en tiempo de ejecución. Es la mejor si todas las iteraciones cuestan lo mismo, y además cada hilo toca siempre las mismas filas en bucles sucesivos, lo que ayuda a la caché (la localidad del <a href="03-memoria-y-localidad.html">capítulo 3</a>).</li><li><b>Dinámica</b> (<i>dynamic</i>, <code>schedule(dynamic, k)</code>): hay una cola compartida de trozos de <i>k</i> iteraciones, y cada hilo que se desocupa toma el siguiente. Equilibra cualquier desigualdad, pero cada toma exige una operación atómica sobre un contador compartido, y con trozos de una iteración puede costar más que el trabajo mismo.</li><li><b>Guiada</b> (<i>guided</i>): como la dinámica, pero el tamaño del trozo empieza grande (las iteraciones que quedan divididas entre el número de hilos) y se achica hasta un mínimo. Toma pocos trozos al principio, cuando hay mucho trabajo, y trozos finos al final, cuando hay que afinar el equilibrio.</li></ul><p>Con <code>schedule(runtime)</code> la política se lee de <code>OMP_SCHEDULE</code> al correr, sin recompilar. El ejemplo de las pilas de platos, con 16 iteraciones de costo 1 a 16 y 4 hilos, da estos resultados:</p><div class="tbl"><table><thead><tr><th>Planificación</th><th>Termina en</th><th>Aceleración</th><th>Eficiencia</th></tr></thead><tbody><tr><td><code>static</code></td><td>58</td><td>2,34</td><td>58,6 %</td></tr><tr><td><code>static, 1</code></td><td>40</td><td>3,40</td><td>85,0 %</td></tr><tr><td><code>dynamic, 1</code></td><td>40</td><td>3,40</td><td>85,0 %</td></tr><tr><td><code>dynamic, 4</code></td><td>58</td><td>2,34</td><td>58,6 %</td></tr><tr><td><code>guided</code></td><td>39</td><td>3,49</td><td>87,2 %</td></tr><tr><td>Ideal (136 / 4)</td><td>34</td><td>4,00</td><td>100 %</td></tr></tbody></table></div></div><figure class="fig fig-comparacion" id="05-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 640" style="min-width:720px" role="img" aria-label="Cuatro diagramas de Gantt de un bucle de 16 iteraciones en las que la iteración i cuesta i más 1 unidades de tiempo (trabajo total 136, ideal 34 por hilo con 4 hilos). Con schedule static el hilo 3 termina en 58 y el hilo 0 en 10: eficiencia 58,6 %. Con static de trozo 1 el reparto cíclico termina en 40. Con dynamic de trozo 4 termina en 58 como static. Con guided termina en 39. La línea de trazos marca el ideal de 34." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d3-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d3-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">LA MISMA CARGA DESIGUAL, CUATRO PLANIFICACIONES (4 HILOS, 16 ITERACIONES, LA ITERACIÓN i CUESTA i + 1)</text>
+<text x="20" y="52" class="t t-s t-b" text-anchor="start">schedule(static): 4 bloques seguidos de 4 iteraciones</text>
+<text x="62" y="77" class="t t-s t-m" text-anchor="end">hilo 0</text>
+<rect x="70" y="63" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="99" class="t t-s t-m" text-anchor="end">hilo 1</text>
+<rect x="70" y="85" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="121" class="t t-s t-m" text-anchor="end">hilo 2</text>
+<rect x="70" y="107" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="143" class="t t-s t-m" text-anchor="end">hilo 3</text>
+<rect x="70" y="129" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<rect x="70" y="63" width="11" height="20" rx="2" class="c-tra"/>
+<text x="75.5" y="77" class="t t-s" text-anchor="middle">1</text>
+<rect x="81" y="63" width="22" height="20" rx="2" class="c-tra"/>
+<text x="92" y="77" class="t t-s" text-anchor="middle">2</text>
+<rect x="103" y="63" width="33" height="20" rx="2" class="c-tra"/>
+<text x="119.5" y="77" class="t t-s" text-anchor="middle">3</text>
+<rect x="136" y="63" width="44" height="20" rx="2" class="c-tra"/>
+<text x="158" y="77" class="t t-s" text-anchor="middle">4</text>
+<rect x="70" y="85" width="55" height="20" rx="2" class="c-red"/>
+<text x="97.5" y="99" class="t t-s" text-anchor="middle">5</text>
+<rect x="125" y="85" width="66" height="20" rx="2" class="c-red"/>
+<text x="158" y="99" class="t t-s" text-anchor="middle">6</text>
+<rect x="191" y="85" width="77" height="20" rx="2" class="c-red"/>
+<text x="229.5" y="99" class="t t-s" text-anchor="middle">7</text>
+<rect x="268" y="85" width="88" height="20" rx="2" class="c-red"/>
+<text x="312" y="99" class="t t-s" text-anchor="middle">8</text>
+<rect x="70" y="107" width="99" height="20" rx="2" class="c-enl"/>
+<text x="119.5" y="121" class="t t-s" text-anchor="middle">9</text>
+<rect x="169" y="107" width="110" height="20" rx="2" class="c-enl"/>
+<text x="224" y="121" class="t t-s" text-anchor="middle">10</text>
+<rect x="279" y="107" width="121" height="20" rx="2" class="c-enl"/>
+<text x="339.5" y="121" class="t t-s" text-anchor="middle">11</text>
+<rect x="400" y="107" width="132" height="20" rx="2" class="c-enl"/>
+<text x="466" y="121" class="t t-s" text-anchor="middle">12</text>
+<rect x="70" y="129" width="143" height="20" rx="2" class="c-fis"/>
+<text x="141.5" y="143" class="t t-s" text-anchor="middle">13</text>
+<rect x="213" y="129" width="154" height="20" rx="2" class="c-fis"/>
+<text x="290" y="143" class="t t-s" text-anchor="middle">14</text>
+<rect x="367" y="129" width="165" height="20" rx="2" class="c-fis"/>
+<text x="449.5" y="143" class="t t-s" text-anchor="middle">15</text>
+<rect x="532" y="129" width="176" height="20" rx="2" class="c-fis"/>
+<text x="620" y="143" class="t t-s" text-anchor="middle">16</text>
+<path d="M444 60L444 152" class="ln ln-d s-enl"/>
+<text x="716" y="112" class="t t-b t-mono" text-anchor="start">58</text>
+<text x="716" y="128" class="t t-s t-m" text-anchor="start">2,34×</text>
+<text x="20" y="182" class="t t-s t-b" text-anchor="start">schedule(static, 1): reparto cíclico, la iteración i va al hilo i mod 4</text>
+<text x="62" y="207" class="t t-s t-m" text-anchor="end">hilo 0</text>
+<rect x="70" y="193" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="229" class="t t-s t-m" text-anchor="end">hilo 1</text>
+<rect x="70" y="215" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="251" class="t t-s t-m" text-anchor="end">hilo 2</text>
+<rect x="70" y="237" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="273" class="t t-s t-m" text-anchor="end">hilo 3</text>
+<rect x="70" y="259" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<rect x="70" y="193" width="11" height="20" rx="2" class="c-tra"/>
+<text x="75.5" y="207" class="t t-s" text-anchor="middle">1</text>
+<rect x="70" y="215" width="22" height="20" rx="2" class="c-red"/>
+<text x="81" y="229" class="t t-s" text-anchor="middle">2</text>
+<rect x="70" y="237" width="33" height="20" rx="2" class="c-enl"/>
+<text x="86.5" y="251" class="t t-s" text-anchor="middle">3</text>
+<rect x="70" y="259" width="44" height="20" rx="2" class="c-fis"/>
+<text x="92" y="273" class="t t-s" text-anchor="middle">4</text>
+<rect x="81" y="193" width="55" height="20" rx="2" class="c-tra"/>
+<text x="108.5" y="207" class="t t-s" text-anchor="middle">5</text>
+<rect x="92" y="215" width="66" height="20" rx="2" class="c-red"/>
+<text x="125" y="229" class="t t-s" text-anchor="middle">6</text>
+<rect x="103" y="237" width="77" height="20" rx="2" class="c-enl"/>
+<text x="141.5" y="251" class="t t-s" text-anchor="middle">7</text>
+<rect x="114" y="259" width="88" height="20" rx="2" class="c-fis"/>
+<text x="158" y="273" class="t t-s" text-anchor="middle">8</text>
+<rect x="136" y="193" width="99" height="20" rx="2" class="c-tra"/>
+<text x="185.5" y="207" class="t t-s" text-anchor="middle">9</text>
+<rect x="158" y="215" width="110" height="20" rx="2" class="c-red"/>
+<text x="213" y="229" class="t t-s" text-anchor="middle">10</text>
+<rect x="180" y="237" width="121" height="20" rx="2" class="c-enl"/>
+<text x="240.5" y="251" class="t t-s" text-anchor="middle">11</text>
+<rect x="202" y="259" width="132" height="20" rx="2" class="c-fis"/>
+<text x="268" y="273" class="t t-s" text-anchor="middle">12</text>
+<rect x="235" y="193" width="143" height="20" rx="2" class="c-tra"/>
+<text x="306.5" y="207" class="t t-s" text-anchor="middle">13</text>
+<rect x="268" y="215" width="154" height="20" rx="2" class="c-red"/>
+<text x="345" y="229" class="t t-s" text-anchor="middle">14</text>
+<rect x="301" y="237" width="165" height="20" rx="2" class="c-enl"/>
+<text x="383.5" y="251" class="t t-s" text-anchor="middle">15</text>
+<rect x="334" y="259" width="176" height="20" rx="2" class="c-fis"/>
+<text x="422" y="273" class="t t-s" text-anchor="middle">16</text>
+<path d="M444 190L444 282" class="ln ln-d s-enl"/>
+<text x="518" y="242" class="t t-b t-mono" text-anchor="start">40</text>
+<text x="518" y="258" class="t t-s t-m" text-anchor="start">3,40×</text>
+<text x="20" y="312" class="t t-s t-b" text-anchor="start">schedule(dynamic, 4): trozos de 4 que se piden al terminar</text>
+<text x="62" y="337" class="t t-s t-m" text-anchor="end">hilo 0</text>
+<rect x="70" y="323" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="359" class="t t-s t-m" text-anchor="end">hilo 1</text>
+<rect x="70" y="345" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="381" class="t t-s t-m" text-anchor="end">hilo 2</text>
+<rect x="70" y="367" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="403" class="t t-s t-m" text-anchor="end">hilo 3</text>
+<rect x="70" y="389" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<rect x="70" y="323" width="11" height="20" rx="2" class="c-tra"/>
+<text x="75.5" y="337" class="t t-s" text-anchor="middle">1</text>
+<rect x="81" y="323" width="22" height="20" rx="2" class="c-tra"/>
+<text x="92" y="337" class="t t-s" text-anchor="middle">2</text>
+<rect x="103" y="323" width="33" height="20" rx="2" class="c-tra"/>
+<text x="119.5" y="337" class="t t-s" text-anchor="middle">3</text>
+<rect x="136" y="323" width="44" height="20" rx="2" class="c-tra"/>
+<text x="158" y="337" class="t t-s" text-anchor="middle">4</text>
+<rect x="70" y="345" width="55" height="20" rx="2" class="c-red"/>
+<text x="97.5" y="359" class="t t-s" text-anchor="middle">5</text>
+<rect x="125" y="345" width="66" height="20" rx="2" class="c-red"/>
+<text x="158" y="359" class="t t-s" text-anchor="middle">6</text>
+<rect x="191" y="345" width="77" height="20" rx="2" class="c-red"/>
+<text x="229.5" y="359" class="t t-s" text-anchor="middle">7</text>
+<rect x="268" y="345" width="88" height="20" rx="2" class="c-red"/>
+<text x="312" y="359" class="t t-s" text-anchor="middle">8</text>
+<rect x="70" y="367" width="99" height="20" rx="2" class="c-enl"/>
+<text x="119.5" y="381" class="t t-s" text-anchor="middle">9</text>
+<rect x="169" y="367" width="110" height="20" rx="2" class="c-enl"/>
+<text x="224" y="381" class="t t-s" text-anchor="middle">10</text>
+<rect x="279" y="367" width="121" height="20" rx="2" class="c-enl"/>
+<text x="339.5" y="381" class="t t-s" text-anchor="middle">11</text>
+<rect x="400" y="367" width="132" height="20" rx="2" class="c-enl"/>
+<text x="466" y="381" class="t t-s" text-anchor="middle">12</text>
+<rect x="70" y="389" width="143" height="20" rx="2" class="c-fis"/>
+<text x="141.5" y="403" class="t t-s" text-anchor="middle">13</text>
+<rect x="213" y="389" width="154" height="20" rx="2" class="c-fis"/>
+<text x="290" y="403" class="t t-s" text-anchor="middle">14</text>
+<rect x="367" y="389" width="165" height="20" rx="2" class="c-fis"/>
+<text x="449.5" y="403" class="t t-s" text-anchor="middle">15</text>
+<rect x="532" y="389" width="176" height="20" rx="2" class="c-fis"/>
+<text x="620" y="403" class="t t-s" text-anchor="middle">16</text>
+<path d="M444 320L444 412" class="ln ln-d s-enl"/>
+<text x="716" y="372" class="t t-b t-mono" text-anchor="start">58</text>
+<text x="716" y="388" class="t t-s t-m" text-anchor="start">2,34×</text>
+<text x="20" y="442" class="t t-s t-b" text-anchor="start">schedule(guided): trozos que se encogen (4, 3, 3, 2, 1, 1, ...)</text>
+<text x="62" y="467" class="t t-s t-m" text-anchor="end">hilo 0</text>
+<rect x="70" y="453" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="489" class="t t-s t-m" text-anchor="end">hilo 1</text>
+<rect x="70" y="475" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="511" class="t t-s t-m" text-anchor="end">hilo 2</text>
+<rect x="70" y="497" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<text x="62" y="533" class="t t-s t-m" text-anchor="end">hilo 3</text>
+<rect x="70" y="519" width="638" height="20" rx="2" class="caja" style="opacity:.35"/>
+<rect x="70" y="453" width="11" height="20" rx="2" class="c-tra"/>
+<text x="75.5" y="467" class="t t-s" text-anchor="middle">1</text>
+<rect x="81" y="453" width="22" height="20" rx="2" class="c-tra"/>
+<text x="92" y="467" class="t t-s" text-anchor="middle">2</text>
+<rect x="103" y="453" width="33" height="20" rx="2" class="c-tra"/>
+<text x="119.5" y="467" class="t t-s" text-anchor="middle">3</text>
+<rect x="136" y="453" width="44" height="20" rx="2" class="c-tra"/>
+<text x="158" y="467" class="t t-s" text-anchor="middle">4</text>
+<rect x="70" y="475" width="55" height="20" rx="2" class="c-red"/>
+<text x="97.5" y="489" class="t t-s" text-anchor="middle">5</text>
+<rect x="125" y="475" width="66" height="20" rx="2" class="c-red"/>
+<text x="158" y="489" class="t t-s" text-anchor="middle">6</text>
+<rect x="191" y="475" width="77" height="20" rx="2" class="c-red"/>
+<text x="229.5" y="489" class="t t-s" text-anchor="middle">7</text>
+<rect x="70" y="497" width="88" height="20" rx="2" class="c-enl"/>
+<text x="114" y="511" class="t t-s" text-anchor="middle">8</text>
+<rect x="158" y="497" width="99" height="20" rx="2" class="c-enl"/>
+<text x="207.5" y="511" class="t t-s" text-anchor="middle">9</text>
+<rect x="257" y="497" width="110" height="20" rx="2" class="c-enl"/>
+<text x="312" y="511" class="t t-s" text-anchor="middle">10</text>
+<rect x="70" y="519" width="121" height="20" rx="2" class="c-fis"/>
+<text x="130.5" y="533" class="t t-s" text-anchor="middle">11</text>
+<rect x="191" y="519" width="132" height="20" rx="2" class="c-fis"/>
+<text x="257" y="533" class="t t-s" text-anchor="middle">12</text>
+<rect x="180" y="453" width="143" height="20" rx="2" class="c-tra"/>
+<text x="251.5" y="467" class="t t-s" text-anchor="middle">13</text>
+<rect x="268" y="475" width="154" height="20" rx="2" class="c-red"/>
+<text x="345" y="489" class="t t-s" text-anchor="middle">14</text>
+<rect x="323" y="453" width="165" height="20" rx="2" class="c-tra"/>
+<text x="405.5" y="467" class="t t-s" text-anchor="middle">15</text>
+<rect x="323" y="519" width="176" height="20" rx="2" class="c-fis"/>
+<text x="411" y="533" class="t t-s" text-anchor="middle">16</text>
+<path d="M444 450L444 542" class="ln ln-d s-enl"/>
+<text x="507" y="502" class="t t-b t-mono" text-anchor="start">39</text>
+<text x="507" y="518" class="t t-s t-m" text-anchor="start">3,49×</text>
+<text x="444" y="614" class="t t-s k-enl" text-anchor="middle">ideal: 136 / 4 = 34</text>
+</svg></div><figcaption><b>La misma carga desigual con cuatro planificaciones.</b> Diagramas de Gantt de 4 hilos y 16 iteraciones, en que la iteración <i>i</i> cuesta <i>i</i> + 1 unidades (trabajo total 136). Cada fila es un hilo y cada bloque, una iteración, con su número. <code>static</code> deja al hilo 3 trabajando hasta el tiempo 58 mientras el hilo 0 acabó en 10. El reparto cíclico <code>static, 1</code> termina en 40, y <code>guided</code> en 39. <code>dynamic, 4</code> reparte trozos tan grandes que repite el resultado de <code>static</code>. La línea verde de trazos es el ideal, 34.</figcaption></figure><div class="prose"><p>Dos cosas se ven en la tabla. La primera: el trabajo total es el mismo, pero el tiempo pasa de 58 a 39 unidades según cómo se reparta, y la causa es el <b>desbalance de carga</b> (<i>load imbalance</i>): el bucle termina cuando termina el hilo más lento, porque la barrera del final espera a todos. La segunda: el trozo importa tanto como la política. Con trozos de 4, la planificación dinámica no ayuda en nada. Y el costo de pedir cada trozo, que la tabla no incluye, la favorece a ella: el laboratorio lo agrega.</p></div><div class="lab" id="05-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Reparto de iteraciones: elige la planificación y mira en un diagrama de Gantt qué hace cada hilo cuando el costo de las iteraciones es desigual</h3></div><p class="hint">Con los valores por omisión sale la tabla de arriba: prueba las cinco planificaciones y compara el tiempo con el ideal. Cambia el costo a «Uniforme» (como el filtro, donde todas las filas cuestan lo mismo): <code>static</code> gana, y <code>dynamic, 1</code> pierde en cuanto subes el costo de pedir un trozo a 1. Con «Una pesada», ningún reparto salva la barrera: una iteración sola tarda más que el ideal. Sube los hilos a 8 y mira cómo crece el tiempo ocioso.</p><style>
+[id="05-lab-1"] .p05a-g{display:grid;gap:5px;background:var(--paper);border-radius:8px;padding:10px 10px 6px}
+[id="05-lab-1"] .p05a-fila{display:grid;grid-template-columns:54px 1fr;align-items:center;gap:8px}
+[id="05-lab-1"] .p05a-fila>b{font:600 .78rem var(--f-display);color:var(--muted);text-align:right}
+[id="05-lab-1"] .p05a-pista{position:relative;height:26px;border-radius:4px;background:var(--card);border:1px solid var(--line);overflow:hidden}
+[id="05-lab-1"] .p05a-bq{position:absolute;top:2px;bottom:2px;border-radius:3px;border:1px solid;display:grid;place-items:center;font:600 .68rem var(--f-mono);color:var(--ink);overflow:hidden;white-space:nowrap}
+[id="05-lab-1"] .p05a-ov{position:absolute;top:2px;bottom:2px;background:repeating-linear-gradient(45deg,var(--warm) 0 2px,transparent 2px 4px);opacity:.7;border-radius:2px}
+[id="05-lab-1"] .p05a-esp{position:absolute;top:2px;bottom:2px;background:repeating-linear-gradient(135deg,var(--line) 0 3px,transparent 3px 7px);border-radius:3px}
+[id="05-lab-1"] .p05a-ideal{position:absolute;top:0;bottom:0;width:0;border-left:2px dashed var(--good);z-index:2}
+[id="05-lab-1"] .p05a-eje{display:grid;grid-template-columns:54px 1fr;gap:8px;font:500 .72rem var(--f-mono);color:var(--muted)}
+[id="05-lab-1"] .p05a-eje span{position:relative;height:16px}
+[id="05-lab-1"] .p05a-eje i{position:absolute;font-style:normal;transform:translateX(-50%)}
+</style>
+<div class="opciones">
+  <label>Costo de cada iteración
+    <select id="p05a-cos">
+      <option value="creciente" selected>Creciente: la iteración i cuesta i + 1</option>
+      <option value="uniforme">Uniforme: todas cuestan 8 (el filtro)</option>
+      <option value="pesada">Una pesada: la última cuesta 16 veces más</option>
+      <option value="azar">Al azar, entre 1 y 16</option>
+    </select>
+  </label>
+  <label>Planificación
+    <select id="p05a-pla">
+      <option value="static" selected>schedule(static)</option>
+      <option value="static1">schedule(static, 1)</option>
+      <option value="dyn1">schedule(dynamic, 1)</option>
+      <option value="dyn4">schedule(dynamic, 4)</option>
+      <option value="guided">schedule(guided)</option>
+    </select>
+  </label>
+  <label class="ctl">Iteraciones (N) <output id="p05a-n-o">16</output><input id="p05a-n" type="range" min="8" max="64" step="1" value="16"></label>
+  <label class="ctl">Hilos (P) <output id="p05a-p-o">4</output><input id="p05a-p" type="range" min="2" max="8" step="1" value="4"></label>
+  <label class="ctl">Costo de pedir un trozo (en unidades) <output id="p05a-s-o">0</output><input id="p05a-s" type="range" min="0" max="4" step="0.5" value="0"></label>
+</div>
+<div class="p05a-g" id="p05a-g" aria-label="Diagrama de Gantt: una fila por hilo con las iteraciones que ejecuta"></div>
+<div class="legend"><span><i style="background:var(--c-tra)"></i>hilo 0</span><span><i style="background:var(--c-red)"></i>hilo 1</span><span><i style="background:var(--c-enl)"></i>hilo 2</span><span><i style="background:var(--c-fis)"></i>hilo 3</span><span><i style="background:var(--c-apl)"></i>hilo 4</span><span><i style="background:var(--d-casa)"></i>hilo 5</span><span><i style="background:var(--d-sis)"></i>hilo 6</span><span><i style="background:var(--d-inet)"></i>hilo 7</span><span><i style="background:var(--good)"></i>el ideal (trabajo total entre P)</span></div>
+<div class="readout texto" id="p05a-out" aria-live="polite"></div>
+<p class="hint">Cada bloque es una iteración, con su número y con el ancho de su costo. Las franjas rayadas de naranja son el tiempo que un hilo gasta pidiendo un trozo a la cola compartida (solo en <code>dynamic</code> y <code>guided</code>), y las de gris son la espera en la barrera del final del bucle. Los costos «al azar» usan una semilla fija: siempre salen iguales.</p></div><div class="prose"><p>En el filtro, todas las filas cuestan lo mismo (cada píxel promedia 81 vecinos), así que <code>static</code> es la elección correcta y es la que usa OpenMP por omisión en casi todas las implementaciones. Cuando el costo depende de los datos (renderizar un fractal, recorrer un grafo, procesar mensajes de tamaño variable) se prueba <code>dynamic</code> con un trozo de decenas de iteraciones o <code>guided</code>.</p></div></section>
+<section><h2>Reducciones sin carreras</h2><div class="prose"><p>Hay una operación que parece paralela y no lo es: acumular. Sumar los 2.073.600 píxeles de la foto para calcular su brillo medio es un bucle de una sola variable.</p></div><div class="analogia"><b>Imagínalo así</b><p>Cuatro cajeros cuentan un montón de billetes. Si todos echan cada billete al mismo cajón y anotan el total en una sola hoja, se estorban, y dos pueden leer el mismo total antes de que el otro lo actualice. Lo que se hace en la práctica es que cada cajero cuente su montón en su propia bandeja, y al final se sumen las cuatro bandejas.</p></div><div class="prose"><p>Si cada hilo ejecuta <code>total += ent[i]</code> sobre una variable compartida, es una carrera: dos hilos leen el mismo valor viejo y uno de los dos incrementos se pierde. Hay dos arreglos con costo: una región <code>critical</code>, que solo deja entrar a un hilo a la vez (un <b>cerrojo</b>, <i>lock</i>), y <code>atomic</code>, que hace la suma con una instrucción atómica del hardware. Ambos <b>serializan</b>: con 8 hilos peleando por una variable, cada suma espera a las otras, y la ley de Amdahl pasa la cuenta.</p><p>La solución de OpenMP es la <b>reducción</b> (<i>reduction</i>): cada hilo recibe una copia privada de la variable, inicializada con el elemento neutro de la operación (0 para la suma, 1 para el producto, menos infinito para el máximo), acumula en ella sin ninguna espera y, al terminar, las copias se combinan en la variable original.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">float total = 0.0f;</span>
+<span class="ln">#pragma omp parallel for reduction(+:total)</span>
+<span class="ln">for (int i = 0; i &lt; ANCHO * ALTO; i++)</span>
+<span class="ln">    total += ent[i];</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div></div><figure class="fig fig-esquema" id="05-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 430" style="min-width:720px" role="img" aria-label="Árbol de una reducción de suma con 4 hilos sobre 16 números: 3, 1, 7, 0, 4, 1, 6, 3, 5, 2, 8, 1, 0, 4, 2, 6. Cada hilo suma sus cuatro elementos en una copia privada: 11, 14, 16 y 12. Luego se combinan en pares: 11 más 14 da 25 y 16 más 12 da 28. Al final, 25 más 28 da 53, que se escribe una sola vez en la variable compartida suma. No hay carrera porque cada hilo solo toca su copia hasta la combinación final." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d4-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d4-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d4-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d4-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d4-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">reduction(+:suma): CADA HILO SUMA EN LO SUYO Y SE COMBINA AL FINAL</text>
+<rect x="44" y="50" width="32" height="28" rx="4" class="c-tra"/>
+<text x="60" y="69" class="t t-mono" text-anchor="middle">3</text>
+<rect x="80" y="50" width="32" height="28" rx="4" class="c-tra"/>
+<text x="96" y="69" class="t t-mono" text-anchor="middle">1</text>
+<rect x="116" y="50" width="32" height="28" rx="4" class="c-tra"/>
+<text x="132" y="69" class="t t-mono" text-anchor="middle">7</text>
+<rect x="152" y="50" width="32" height="28" rx="4" class="c-tra"/>
+<text x="168" y="69" class="t t-mono" text-anchor="middle">0</text>
+<text x="110" y="100" class="t t-s t-b" text-anchor="middle">hilo 0</text>
+<path d="M110 106L110 142" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="54" y="144" width="112" height="36" rx="6" class="c-tra"/>
+<text x="110" y="160" class="t t-b t-mono" text-anchor="middle">parcial = 11</text>
+<text x="110" y="174" class="t t-s t-m" text-anchor="middle">copia privada</text>
+<rect x="224" y="50" width="32" height="28" rx="4" class="c-red"/>
+<text x="240" y="69" class="t t-mono" text-anchor="middle">4</text>
+<rect x="260" y="50" width="32" height="28" rx="4" class="c-red"/>
+<text x="276" y="69" class="t t-mono" text-anchor="middle">1</text>
+<rect x="296" y="50" width="32" height="28" rx="4" class="c-red"/>
+<text x="312" y="69" class="t t-mono" text-anchor="middle">6</text>
+<rect x="332" y="50" width="32" height="28" rx="4" class="c-red"/>
+<text x="348" y="69" class="t t-mono" text-anchor="middle">3</text>
+<text x="290" y="100" class="t t-s t-b" text-anchor="middle">hilo 1</text>
+<path d="M290 106L290 142" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="234" y="144" width="112" height="36" rx="6" class="c-red"/>
+<text x="290" y="160" class="t t-b t-mono" text-anchor="middle">parcial = 14</text>
+<text x="290" y="174" class="t t-s t-m" text-anchor="middle">copia privada</text>
+<rect x="404" y="50" width="32" height="28" rx="4" class="c-enl"/>
+<text x="420" y="69" class="t t-mono" text-anchor="middle">5</text>
+<rect x="440" y="50" width="32" height="28" rx="4" class="c-enl"/>
+<text x="456" y="69" class="t t-mono" text-anchor="middle">2</text>
+<rect x="476" y="50" width="32" height="28" rx="4" class="c-enl"/>
+<text x="492" y="69" class="t t-mono" text-anchor="middle">8</text>
+<rect x="512" y="50" width="32" height="28" rx="4" class="c-enl"/>
+<text x="528" y="69" class="t t-mono" text-anchor="middle">1</text>
+<text x="470" y="100" class="t t-s t-b" text-anchor="middle">hilo 2</text>
+<path d="M470 106L470 142" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="414" y="144" width="112" height="36" rx="6" class="c-enl"/>
+<text x="470" y="160" class="t t-b t-mono" text-anchor="middle">parcial = 16</text>
+<text x="470" y="174" class="t t-s t-m" text-anchor="middle">copia privada</text>
+<rect x="584" y="50" width="32" height="28" rx="4" class="c-fis"/>
+<text x="600" y="69" class="t t-mono" text-anchor="middle">0</text>
+<rect x="620" y="50" width="32" height="28" rx="4" class="c-fis"/>
+<text x="636" y="69" class="t t-mono" text-anchor="middle">4</text>
+<rect x="656" y="50" width="32" height="28" rx="4" class="c-fis"/>
+<text x="672" y="69" class="t t-mono" text-anchor="middle">2</text>
+<rect x="692" y="50" width="32" height="28" rx="4" class="c-fis"/>
+<text x="708" y="69" class="t t-mono" text-anchor="middle">6</text>
+<text x="650" y="100" class="t t-s t-b" text-anchor="middle">hilo 3</text>
+<path d="M650 106L650 142" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="594" y="144" width="112" height="36" rx="6" class="c-fis"/>
+<text x="650" y="160" class="t t-b t-mono" text-anchor="middle">parcial = 12</text>
+<text x="650" y="174" class="t t-s t-m" text-anchor="middle">copia privada</text>
+<text x="790" y="100" class="t t-s t-b" text-anchor="end">① cada hilo suma</text>
+<text x="790" y="116" class="t t-s t-b" text-anchor="end">sus 4 elementos</text>
+<path d="M110 180L110 200L200.0 214" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<path d="M290 180L290 200L200.0 214" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="144" y="216" width="112" height="34" rx="6" class="caja"/>
+<text x="200" y="238" class="t t-b t-mono" text-anchor="middle">11 + 14 = 25</text>
+<path d="M470 180L470 200L560.0 214" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<path d="M650 180L650 200L560.0 214" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="504" y="216" width="112" height="34" rx="6" class="caja"/>
+<text x="560" y="238" class="t t-b t-mono" text-anchor="middle">16 + 12 = 28</text>
+<text x="790" y="236" class="t t-s t-b" text-anchor="end">② se combinan en pares</text>
+<path d="M380 250L380 280L430 298" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<path d="M560 250L560 280L430 298" class="ln s-fis" marker-end="url(#a05d4-fis)"/>
+<rect x="374" y="300" width="112" height="34" rx="6" class="c-apl"/>
+<text x="430" y="322" class="t t-b t-mono" text-anchor="middle">25 + 28 = 53</text>
+<text x="790" y="322" class="t t-s t-b" text-anchor="end">③ la combinación final</text>
+<path d="M430 334L430 366" class="ln s-apl" style="stroke-width:2" marker-end="url(#a05d4-apl)"/>
+<rect x="330" y="368" width="200" height="40" rx="8" class="caja"/>
+<text x="430" y="386" class="t t-b t-mono" text-anchor="middle">suma (compartida) = 53</text>
+<text x="430" y="401" class="t t-s t-m" text-anchor="middle">escrita una sola vez</text>
+<text x="790" y="386" class="t t-s k-enl t-b" text-anchor="end">sin carrera</text>
+</svg></div><figcaption><b>Una reducción de suma con 4 hilos.</b> Dieciséis números en cuatro grupos. ① Cada hilo suma sus cuatro en una copia privada: 11, 14, 16 y 12. ② Las copias se combinan en pares: 11 + 14 = 25 y 16 + 12 = 28. ③ La combinación final, 25 + 28 = 53, se escribe una sola vez en la variable compartida. Nadie toca una variable ajena hasta ese último paso, por eso no hay carrera. La combinación en árbol tiene profundidad logarítmica, la idea del <a href="07-algoritmos-paralelos.html">capítulo 7</a>.</figcaption></figure><div class="prose"><p>Los operadores admitidos son <code>+</code>, <code>*</code>, <code>&amp;</code>, <code>|</code>, <code>^</code>, <code>&amp;&amp;</code>, <code>||</code>, <code>min</code> y <code>max</code>, y OpenMP permite definir los propios. Hay una trampa que los capítulos de rendimiento suelen pasar por alto: la suma de números de punto flotante <b>no es asociativa</b>, porque cada suma redondea. Cambiar el orden o el agrupamiento puede cambiar el resultado, y el orden depende del número de hilos. Con la foto del curso, sumando sus píxeles en <code>float</code> (cálculo hecho con NumPy; cada hilo suma una franja de píxeles seguidos y luego se suman los parciales):</p><div class="tbl"><table><thead><tr><th>Cómo se suma</th><th>Resultado</th></tr></thead><tbody><tr><td>Exacta (en aritmética exacta de los valores <code>float</code>)</td><td>1.036.638,0009</td></tr><tr><td>Un hilo, en orden</td><td>1.036.637,06</td></tr><tr><td>2 hilos</td><td>1.036.668,00</td></tr><tr><td>4 hilos</td><td>1.036.639,94</td></tr><tr><td>8 hilos</td><td>1.036.617,63</td></tr><tr><td>Por parejas (como NumPy)</td><td>1.036.638,00</td></tr></tbody></table></div><p>Todos son «correctos» dentro del error de redondeo (del orden de 10⁻⁶ a 3 × 10⁻⁵ en términos relativos), pero no son iguales, y un programa que compara resultados bit a bit fallará al cambiar <code>OMP_NUM_THREADS</code>. Con planificación dinámica el orden puede cambiar incluso entre dos corridas con los mismos hilos. Es la misma razón por la que el compilador, en el capítulo 6, se niega a vectorizar una suma de <code>float</code> sin permiso.</p><p>Otra tentación: en vez de la cláusula, guardar un arreglo <code>parcial[omp_get_thread_num()]</code> con una casilla por hilo y sumarlas al final. Es correcto, pero las casillas de 4 bytes quedan juntas en la misma línea de caché de 64 bytes, y cada escritura de un hilo invalida la línea en los demás: la <b>falsa compartición</b> (<i>false sharing</i>) del <a href="04-coherencia-y-consistencia.html">capítulo 4</a>, que puede dejar el programa más lento con 8 hilos que con 1. La cláusula <code>reduction</code> no tiene ese problema, porque la copia privada vive en la pila de cada hilo.</p></div></section>
+<section><h2>Tareas y recursión paralela</h2><div class="prose"><p>Un bucle <code>for</code> sirve cuando se sabe de antemano cuántas iteraciones hay. Muchos problemas no tienen esa forma: recorrer un árbol, ordenar por mezcla, evaluar una expresión, explorar un juego. Su estructura es <b>recursiva</b>: un problema se parte en subproblemas del mismo tipo (el esquema de <i>divide y vencerás</i> del <a href="https://aaramirez.github.io/algoritmos/02-divide-y-venceras.html" target="_blank" rel="noopener">capítulo de Algoritmos</a>), y los subproblemas son independientes. OpenMP los expresa con <b>tareas</b> (<i>tasks</i>): una directiva <code>task</code> empaqueta el bloque siguiente como una unidad de trabajo que cualquier hilo del equipo puede ejecutar, y <code>taskwait</code> espera a que terminen las tareas hijas.</p><p>El ejemplo clásico, aunque un mal algoritmo, es la sucesión de Fibonacci, porque su árbol de llamadas muestra la idea sin ruido:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">long fib_secuencial(int n) { return n &lt; 2 ? n : fib_secuencial(n - 1) + fib_secuencial(n - 2); }</span>
+<span class="ln"></span>
+<span class="ln">long fib(int n) {</span>
+<span class="ln">    if (n &lt; 25) return fib_secuencial(n);      // el umbral: por debajo, sin tareas</span>
+<span class="ln">    long a, b;</span>
+<span class="ln">    #pragma omp task shared(a)</span>
+<span class="ln">    a = fib(n - 1);</span>
+<span class="ln">    b = fib(n - 2);                            // el hilo actual hace la otra mitad</span>
+<span class="ln">    #pragma omp taskwait</span>
+<span class="ln">    return a + b;</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">/* en main: un hilo lanza la raíz y el equipo se reparte las tareas */</span>
+<span class="ln">#pragma omp parallel</span>
+<span class="ln">#pragma omp single</span>
+<span class="ln">printf("%ld\n", fib(40));</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Tres detalles sostienen el programa. <code>single</code> hace que solo un hilo cree la tarea raíz, mientras los demás esperan a recibir trabajo. <code>shared(a)</code> es necesario: una variable local que una tarea escribe se copia por omisión (<code>firstprivate</code>), y la tarea escribiría en su copia y no en la de quien la creó. Y el <b>umbral</b> (<i>cutoff</i>): crear una tarea cuesta del orden de un microsegundo (mídelo en tu equipo), y calcular <code>fib(5)</code> cuesta menos que eso. Sin umbral, el programa gasta su tiempo en administrar tareas diminutas y puede ir más lento que el secuencial. La regla es dejar de crear tareas cuando el trozo es pequeño, y el tamaño del trozo que conviene (la <b>granularidad</b>, <i>granularity</i>) es lo que hay que ajustar: demasiado fina y manda el costo de las tareas; demasiado gruesa y quedan hilos sin trabajo.</p><p>El grafo de tareas es el grafo de dependencias del capítulo 2. Su <b>trabajo</b> T₁ es el total de operaciones y su <b>profundidad</b> T∞ es el camino más largo; las tareas que crea <code>fib</code> forman un árbol de profundidad <i>n</i>, y su paralelismo (T₁/T∞) es enorme. OpenMP tiene más piezas para este estilo: <code>taskloop</code> convierte un bucle en tareas con el tamaño de trozo que se le diga, y la cláusula <code>depend</code> declara qué tareas necesitan los resultados de cuáles, para que el entorno de ejecución arme el grafo.</p></div></section>
+<section><h2>El robo de trabajo (<i>work stealing</i>) de Cilk y su garantía de tiempo</h2><div class="prose"><p>Con tareas aparece una pregunta que con <code>schedule(static)</code> no existía: ¿quién ejecuta cada una? Hay dos soluciones ingenuas. Una única cola compartida, de donde todos sacan, se convierte en un cuello de botella: con muchos hilos, el cerrojo de la cola pasa a ser la sección secuencial. Repartir las tareas por adelantado no sirve, porque en un cálculo recursivo no se sabe cuánto cuesta cada una hasta ejecutarla.</p><p>La respuesta es el <b>robo de trabajo</b> (<i>work stealing</i>), puesto en práctica en el lenguaje <b>Cilk</b> del MIT, en los años noventa, y cuya garantía demostraron Robert Blumofe y Charles Leiserson. Cada hilo tiene su propia <b>cola doble</b> (<i>deque</i>, <i>double-ended queue</i>) de tareas pendientes y trabaja casi siempre sin hablar con nadie:</p><ol class="steps"><li><span>Cuando un hilo divide una tarea, <b>empuja</b> una de las mitades por <b>abajo</b> de su cola y sigue con la otra.</span></li><li><span>Cuando termina, <b>saca</b> de abajo la tarea más reciente: usa su cola como una pila.</span></li><li><span>Si su cola está vacía, el hilo se convierte en <b>ladrón</b> (<i>thief</i>): elige otro hilo al azar, la <b>víctima</b>, y le quita una tarea de <b>arriba</b> de su cola, la más antigua.</span></li></ol></div><figure class="fig fig-flujo" id="05-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:720px" role="img" aria-label="Diagrama de secuencia del robo de trabajo entre un hilo dueño y un ladrón. El hilo 0 divide la tarea [0, 64): empuja la mitad [32, 64) en el extremo de abajo de su cola doble y se queda con [0, 32); después divide [0, 32), empuja [16, 32) y se queda con [0, 16). El hilo 3 está ocioso, elige como víctima al hilo 0 y roba del extremo de arriba, la tarea más antigua y más grande, [32, 64). El hilo 0 sigue sacando de abajo, su tarea más reciente, [16, 32). El dueño usa su cola como una pila, el ladrón como una cola: casi nunca chocan." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d5-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">ROBO DE TRABAJO: EL DUEÑO TRABAJA POR ABAJO Y EL LADRÓN SACA POR ARRIBA</text>
+<rect x="15" y="40" width="170" height="34" rx="8" class="c-tra"/>
+<text x="100" y="62" class="t t-b" text-anchor="middle">Hilo 0 (dueño)</text>
+<path d="M100 74L100 510" class="vida"/>
+<rect x="315" y="40" width="170" height="34" rx="8" class="c-fis"/>
+<text x="400" y="62" class="t t-b" text-anchor="middle">Cola doble del hilo 0</text>
+<path d="M400 74L400 510" class="vida"/>
+<rect x="615" y="40" width="170" height="34" rx="8" class="c-red"/>
+<text x="700" y="62" class="t t-b" text-anchor="middle">Hilo 3 (ocioso)</text>
+<path d="M700 74L700 510" class="vida"/>
+<path d="M108 110L392 110" class="ln s-tra" style="stroke-width:2" marker-end="url(#a05d5-tra)"/>
+<text x="250" y="102" class="t t-s t-b" text-anchor="middle">① divide [0,64): empuja [32,64) abajo</text>
+<rect x="394" y="122" width="12" height="26" rx="2" class="caja"/>
+<text x="414" y="139" class="t t-s t-mono t-m" text-anchor="start">arriba [32,64) abajo</text>
+<path d="M108 170L392 170" class="ln s-tra" style="stroke-width:2" marker-end="url(#a05d5-tra)"/>
+<text x="250" y="162" class="t t-s t-b" text-anchor="middle">② divide [0,32): empuja [16,32) abajo</text>
+<rect x="394" y="182" width="12" height="26" rx="2" class="caja"/>
+<text x="414" y="199" class="t t-s t-mono t-m" text-anchor="start">arriba [32,64) · [16,32) abajo</text>
+<path d="M692 240L408 240" class="ln s-red" style="stroke-width:2" marker-end="url(#a05d5-red)"/>
+<text x="550" y="232" class="t t-s t-b" text-anchor="middle">③ sin trabajo: elige de víctima al hilo 0</text>
+<path d="M408 300L692 300" class="ln s-enl" style="stroke-width:2" marker-end="url(#a05d5-enl)"/>
+<text x="550" y="292" class="t t-s t-b" text-anchor="middle">④ roba de ARRIBA: la más antigua y grande, [32,64)</text>
+<rect x="394" y="312" width="12" height="26" rx="2" class="caja"/>
+<text x="414" y="329" class="t t-s t-mono t-m" text-anchor="start">arriba [16,32) abajo</text>
+<path d="M108 380L392 380" class="ln s-tra" style="stroke-width:2" marker-end="url(#a05d5-tra)"/>
+<text x="250" y="372" class="t t-s t-b" text-anchor="middle">⑤ saca de ABAJO: la más reciente, [16,32)</text>
+<rect x="394" y="392" width="12" height="26" rx="2" class="caja"/>
+<text x="414" y="409" class="t t-s t-mono t-m" text-anchor="start">vacía (el dueño sigue con [16,32))</text>
+<rect x="40" y="430" width="780" height="64" rx="8" class="caja"/>
+<text x="430" y="452" class="t t-s" text-anchor="middle">El dueño usa su cola como una pila (lo último que empujó es lo primero que saca): buena localidad.</text>
+<text x="430" y="470" class="t t-s" text-anchor="middle">El ladrón saca del otro extremo: se lleva lo más antiguo, que es lo más grande, y casi nunca choca con el dueño.</text>
+<text x="430" y="488" class="t t-s t-m" text-anchor="middle">Una sola tarea robada trae trabajo para mucho rato: por eso se roba poco y rara vez.</text>
+</svg></div><figcaption><b>Un robo de trabajo.</b> Tres participantes: el hilo 0 (dueño), su cola doble y el hilo 3, ocioso. ① El hilo 0 divide la tarea [0,64): empuja [32,64) por abajo y sigue con [0,32). ② Divide [0,32): empuja [16,32) por abajo y sigue con [0,16). ③ El hilo 3 se queda sin trabajo y elige de víctima al hilo 0. ④ Roba de <b>arriba</b>: la tarea más antigua, [32,64), que es la más grande. ⑤ El hilo 0 sigue sacando de <b>abajo</b>, su tarea más reciente, [16,32). Dueño y ladrón usan extremos opuestos y casi nunca chocan.</figcaption></figure><div class="prose"><p>El detalle de robar de arriba es la clave. Las tareas más antiguas están más cerca de la raíz del árbol, así que son las más grandes: una sola tarea robada trae trabajo para mucho rato, y por eso los robos son raros. Y el dueño, que usa su extremo como una pila, trabaja con las tareas pequeñas recién creadas, cuyos datos todavía están en su caché. Sin ladrones, el sistema se comporta como el programa secuencial; solo cuando un hilo no tiene qué hacer interviene el robo.</p></div><div class="lab" id="05-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Robo de trabajo animado: cuatro colas de tareas y un hilo ocioso que roba del extremo opuesto</h3></div><p class="hint">Pulsa «Un paso» y mira cómo el hilo 0 divide la tarea y los demás, ociosos, empiezan a robar de arriba de su cola. Luego prueba con «Animar». Con umbral 4 casi todo el tiempo es trabajo; con umbral 1 (grano muy fino) aparecen muchas más divisiones, que cuestan, y con umbral 32 quedan hilos sin nada que robar. Sube los hilos a 8 y mira los intentos fallidos.</p><style>
+[id="05-lab-2"] .p05b-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:10px}
+[id="05-lab-2"] .p05b-h{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--paper);display:grid;gap:5px;min-width:0}
+[id="05-lab-2"] .p05b-h>b{font:700 .84rem var(--f-display)}
+[id="05-lab-2"] .p05b-cur{font:600 .8rem var(--f-mono);border-radius:6px;padding:4px 7px;border:1px solid var(--line);background:var(--card);min-height:26px}
+[id="05-lab-2"] .p05b-cur.on{background:var(--c-enl-s);border-color:var(--c-enl)}
+[id="05-lab-2"] .p05b-cur.div{background:var(--c-tra-s);border-color:var(--c-tra)}
+[id="05-lab-2"] .p05b-cur.rob{background:var(--c-apl-s);border-color:var(--c-apl)}
+[id="05-lab-2"] .p05b-cola{display:flex;flex-wrap:nowrap;gap:3px;min-height:26px;align-items:center;overflow-x:auto;border:1px dashed var(--line);border-radius:6px;padding:2px 4px}
+[id="05-lab-2"] .p05b-cola span{font:600 .68rem var(--f-mono);padding:2px 5px;border-radius:4px;border:1px solid var(--c-fis);background:var(--c-fis-s);white-space:nowrap;flex:none}
+[id="05-lab-2"] .p05b-cola span.rob{outline:2px solid var(--c-apl)}
+[id="05-lab-2"] .p05b-ext{display:flex;justify-content:space-between;font:500 .66rem var(--f-display);color:var(--muted)}
+[id="05-lab-2"] .p05b-tira{display:flex;flex-wrap:wrap;gap:1px;min-height:10px}
+[id="05-lab-2"] .p05b-tira i{width:5px;height:10px;display:block;border-radius:1px;background:var(--line)}
+[id="05-lab-2"] .p05b-reg{font:500 .78rem var(--f-mono);color:var(--muted);max-height:120px;overflow:auto;background:var(--paper);border-radius:8px;padding:6px 10px;display:grid;gap:1px}
+</style>
+<div class="opciones">
+  <label class="ctl">Elementos de la tarea (N) <output id="p05b-n-o">64</output><input id="p05b-n" type="range" min="16" max="256" step="16" value="64"></label>
+  <label>Umbral: tamaño que ya no se divide
+    <select id="p05b-u"><option value="1">1 (grano muy fino)</option><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option><option value="16">16</option><option value="32">32 (grano grueso)</option></select>
+  </label>
+  <label class="ctl">Hilos (P) <output id="p05b-p-o">4</output><input id="p05b-p" type="range" min="2" max="8" step="1" value="4"></label>
+</div>
+<div class="btns">
+  <button type="button" class="primary" id="p05b-paso">Un paso</button>
+  <button type="button" id="p05b-auto">Animar</button>
+  <button type="button" id="p05b-fin">Hasta el final</button>
+  <button type="button" id="p05b-reini">Reiniciar</button>
+</div>
+<div class="p05b-g" id="p05b-g"></div>
+<div class="legend"><span><i style="background:var(--c-enl)"></i>trabaja en una hoja</span><span><i style="background:var(--c-tra)"></i>divide una tarea</span><span><i style="background:var(--c-apl)"></i>roba</span><span><i style="background:var(--line)"></i>ocioso (busca víctima)</span></div>
+<div class="p05b-reg" id="p05b-reg" aria-label="Registro de los últimos sucesos"></div>
+<div class="readout texto" id="p05b-out" aria-live="polite"></div>
+<p class="hint">La tarea es sumar N elementos, dividida en dos mitades hasta que cada trozo mide el umbral o menos. Dividir cuesta una unidad de tiempo y sumar una hoja cuesta una unidad por elemento. Al comienzo toda la tarea está en el hilo 0. Cuando un hilo se queda sin trabajo elige una víctima al azar (con semilla fija) y le quita la tarea del extremo de arriba de su cola, que es la más antigua y la más grande. El dueño siempre saca del extremo de abajo.</p></div><div class="prose"><p>La garantía de tiempo es lo que distingue al robo de trabajo de una heurística. Para un cálculo bien estructurado (en Cilk, cada tarea espera solo a sus hijas), Blumofe y Leiserson demostraron (presentado en 1994 y publicado en 1999 en el <i>Journal of the ACM</i>, la revista de la <i>Association for Computing Machinery</i>) que el tiempo esperado en <i>P</i> procesadores es <b>T_P ≤ T₁/P + O(T∞)</b>: la cota de Brent del capítulo 2, que pide un planificador ideal con conocimiento global, hasta una constante, pero con colas distribuidas y sin cerrojo central. El número esperado de robos es O(P · T∞): cuanto menos profundo el cálculo, menos se roba. Y el espacio usado en <i>P</i> procesadores no pasa de <i>P</i> veces el del secuencial. Por eso el robo de trabajo es la elección de casi todos los entornos de ejecución modernos: el de LLVM (la infraestructura de compiladores detrás de Clang) para OpenMP, <b>TBB</b> (<i>Threading Building Blocks</i>, bloques de construcción de hilos) de Intel, Rayon de Rust, el <code>ForkJoinPool</code> de Java, el planificador de Go y el de .NET. Cilk mismo sigue como <b>OpenCilk</b>, un compilador basado en LLVM que ofrece <code>cilk_spawn</code>, <code>cilk_sync</code> y <code>cilk_for</code>.</p></div></section>
+<section><h2>Otras bibliotecas del mismo modelo: TBB, Rayon en Rust y los <i>streams</i> paralelos de Java</h2><div class="prose"><p>OpenMP pide un compilador con soporte. Las bibliotecas ofrecen el mismo modelo como código normal del lenguaje. La reducción de la suma de la foto, en cuatro dialectos:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">// OpenMP (C)</span>
+<span class="ln">#pragma omp parallel for reduction(+:total)</span>
+<span class="ln">for (int i = 0; i &lt; n; i++) total += v[i];</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">// oneTBB (C++)</span>
+<span class="ln">float total = tbb::parallel_reduce(tbb::blocked_range&lt;size_t&gt;(0, n), 0.0f,</span>
+<span class="ln">    [&amp;](const tbb::blocked_range&lt;size_t&gt;&amp; r, float acc) {</span>
+<span class="ln">        for (size_t i = r.begin(); i &lt; r.end(); ++i) acc += v[i];</span>
+<span class="ln">        return acc;</span>
+<span class="ln">    },</span>
+<span class="ln">    std::plus&lt;float&gt;());</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">// Rayon (Rust)</span>
+<span class="ln">use rayon::prelude::*;</span>
+<span class="ln">let total: f32 = v.par_iter().sum();</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">// Streams paralelos (Java)</span>
+<span class="ln">double total = Arrays.stream(v).parallel().sum();</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><b>oneTBB</b> es la versión actual de TBB, la biblioteca de C++ que Intel lanzó en 2006 y que hoy mantiene la fundación UXL (<i>Unified Acceleration Foundation</i>); ofrece <code>parallel_for</code>, <code>parallel_reduce</code>, tareas y flujos de datos, sobre un planificador de robo de trabajo. <b>Rayon</b> hace lo mismo para Rust: convierte <code>iter()</code> en <code>par_iter()</code> y el cálculo ya es paralelo. Su garantía es de otra clase: el sistema de propiedad de Rust rechaza en <b>tiempo de compilación</b> un cierre que modifique una variable compartida desde varios hilos, de modo que el error de la variable <code>suma</code> de la sección anterior no llega a compilar. Los <b>flujos paralelos</b> (<i>parallel streams</i>) de Java, desde la versión 8, usan el <code>ForkJoinPool</code> común, un grupo de hilos con robo de trabajo; su trampa más frecuente es una lambda que escribe en una lista compartida, que sí compila y sí falla.</p><p>El patrón es siempre el mismo: una descripción de qué se calcula (un bucle, un mapa, una reducción) separada de cómo se reparte, y un planificador de robo de trabajo debajo. Python es la excepción: su cerrojo global del intérprete (el <b>GIL</b>, <i>Global Interpreter Lock</i>) impide que dos hilos ejecuten código Python a la vez, por lo que <code>multiprocessing</code> usa procesos y NumPy hace el trabajo pesado en C, fuera del cerrojo. Python 3.13 trajo una compilación opcional sin GIL (<i>Python Enhancement Proposal</i> 703, o PEP 703).</p></div><div class="caso"><b>Un caso real</b><p>Cuando Mozilla reescribió el motor de estilos CSS de Firefox (el proyecto Stylo, publicado en Firefox 57, en 2017), el cálculo de los estilos de cada elemento de una página era un recorrido de árbol muy apropiado para el paralelismo, y un intento anterior en C++ había fracasado por las carreras de datos. En Rust, con Rayon, bastó con un recorrido paralelo con robo de trabajo, y el compilador garantizó que no hubiera carreras.</p></div></section>
+<section><h2>El filtro de desenfoque con OpenMP</h2><div class="prose"><p>Con todo lo anterior, el filtro paralelo es el que ya está en el programa del curso: una línea, <code>#pragma omp parallel for</code>, sobre el bucle de filas. Cada hilo recibe un bloque de filas consecutivas (con <code>schedule(static)</code>, 270 filas por hilo con 4 hilos), lee la foto compartida y escribe solo sus filas de la salida.</p><p>El equipo de referencia no tiene OpenMP en el compilador con que se midió (Clang 20 con <code>zig cc</code>), así que las mediciones del curso usan <b>hilos POSIX</b> (<i>Portable Operating System Interface</i>, la interfaz estándar de Unix, con <code>pthreads</code>) con la misma estructura: franjas de filas, un hilo por franja y un <code>join</code> al final. Es el mismo reparto que hace <code>parallel for</code> con <code>schedule(static)</code>. Esa versión del filtro tarda 126,5 ms con un hilo (más rápido que los 160 ms del programa del capítulo 1: es otro código para el mismo filtro). Mejor de 5 corridas, radio 4, en el Core i7-6700:</p><div class="tbl"><table><thead><tr><th>Hilos</th><th>Tiempo</th><th>Aceleración</th><th>Eficiencia</th><th>Fracción secuencial aparente</th></tr></thead><tbody><tr><td>1</td><td>126,5 ms</td><td>1,00</td><td>100 %</td><td></td></tr><tr><td>2</td><td>65,0 ms</td><td>1,95</td><td>97 %</td><td>2,8 %</td></tr><tr><td>3</td><td>43,3 ms</td><td>2,92</td><td>97 %</td><td></td></tr><tr><td>4</td><td>35,6 ms</td><td><b>3,55</b></td><td>89 %</td><td>4,2 %</td></tr><tr><td>6</td><td>29,0 ms</td><td>4,36</td><td>73 %</td><td></td></tr><tr><td>8</td><td>22,8 ms</td><td><b>5,55</b></td><td>69 %</td><td>6,3 %</td></tr></tbody></table></div><p>La <b>fracción secuencial aparente</b> es la métrica de Karp y Flatt: si se mide la aceleración <i>S</i> con <i>P</i> hilos, la fracción que Amdahl necesitaría para explicarla es (1/<i>S</i> − 1/<i>P</i>) / (1 − 1/<i>P</i>). Si fuera constante, la causa sería una parte secuencial de verdad; si crece con <i>P</i>, hay costos que crecen con el número de hilos.</p></div><figure class="fig fig-comparacion" id="05-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Gráfica de la aceleración del filtro frente al número de hilos, de 1 a 8, en el equipo de referencia (4 núcleos y 8 hilos con SMT). La recta ideal llega a 8. La curva de Amdahl con fracción secuencial 0,1 llega a 4,71 con 8 hilos. La medición real, con hilos POSIX, da 1,95 con 2 hilos, 2,92 con 3, 3,55 con 4, 4,36 con 6 y 5,55 con 8: queda por encima de la curva de Amdahl con 0,1 y por debajo de la recta ideal. Los hilos del 5 al 8 comparten núcleo por SMT." xmlns="http://www.w3.org/2000/svg"><defs><marker id="a05d6-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker><marker id="a05d6-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a05d6-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a05d6-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a05d6-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m" text-anchor="start">ACELERACIÓN DEL FILTRO: IDEAL, AMDAHL CON s = 0,1 Y LA MEDIDA</text>
+<rect x="400" y="70" width="340" height="330" rx="0" class="caja" style="opacity:.5"/>
+<text x="570" y="86" class="t t-s t-m" text-anchor="middle">hilos 5 a 8: SMT (dos hilos por núcleo)</text>
+<path d="M80 400L740 400" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="404" class="t t-s t-m" text-anchor="end">0</text>
+<path d="M80 358.75L740 358.75" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="362.75" class="t t-s t-m" text-anchor="end">1</text>
+<path d="M80 317.5L740 317.5" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="321.5" class="t t-s t-m" text-anchor="end">2</text>
+<path d="M80 276.25L740 276.25" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="280.25" class="t t-s t-m" text-anchor="end">3</text>
+<path d="M80 235L740 235" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="239" class="t t-s t-m" text-anchor="end">4</text>
+<path d="M80 193.75L740 193.75" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="197.75" class="t t-s t-m" text-anchor="end">5</text>
+<path d="M80 152.5L740 152.5" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="156.5" class="t t-s t-m" text-anchor="end">6</text>
+<path d="M80 111.25L740 111.25" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="115.25" class="t t-s t-m" text-anchor="end">7</text>
+<path d="M80 70L740 70" class="ln" style="stroke:var(--line);stroke-width:1"/>
+<text x="70" y="74" class="t t-s t-m" text-anchor="end">8</text>
+<text x="80" y="418" class="t t-s t-m" text-anchor="middle">1</text>
+<text x="171.429" y="418" class="t t-s t-m" text-anchor="middle">2</text>
+<text x="262.857" y="418" class="t t-s t-m" text-anchor="middle">3</text>
+<text x="354.286" y="418" class="t t-s t-m" text-anchor="middle">4</text>
+<text x="445.714" y="418" class="t t-s t-m" text-anchor="middle">5</text>
+<text x="537.143" y="418" class="t t-s t-m" text-anchor="middle">6</text>
+<text x="628.571" y="418" class="t t-s t-m" text-anchor="middle">7</text>
+<text x="720" y="418" class="t t-s t-m" text-anchor="middle">8</text>
+<text x="400" y="438" class="t t-s t-b" text-anchor="middle">hilos</text>
+<text x="34" y="235" class="t t-s t-b" text-anchor="middle" transform="rotate(-90 34 235.0)">aceleración</text>
+<path d="M80 358.75L720 70" class="ln ln-d s-enl" style="stroke-width:2"/>
+<text x="732" y="74" class="t t-s k-enl t-b" text-anchor="start">ideal</text>
+<path d="M80.0 358.8L171.4 325.0L262.9 296.9L354.3 273.1L445.7 252.7L537.1 235.0L628.6 219.5L720.0 205.9" class="ln s-red" style="stroke-width:2.5"/>
+<text x="732" y="223.882" class="t t-s k-red t-b" text-anchor="start">Amdahl s = 0,1: 4,71</text>
+<path d="M80.0 358.8L171.4 319.6L262.9 279.6L354.3 253.6L537.1 220.1L720.0 171.1" class="ln s-apl" style="stroke-width:3"/>
+<circle cx="80.0" cy="358.8" r="4.5" class="c-apl"/>
+<text x="80" y="348.75" class="t t-s t-b" text-anchor="middle">1,00</text>
+<circle cx="171.4" cy="319.6" r="4.5" class="c-apl"/>
+<text x="171.429" y="309.562" class="t t-s t-b" text-anchor="middle">1,95</text>
+<circle cx="262.9" cy="279.6" r="4.5" class="c-apl"/>
+<text x="262.857" y="269.55" class="t t-s t-b" text-anchor="middle">2,92</text>
+<circle cx="354.3" cy="253.6" r="4.5" class="c-apl"/>
+<text x="354.286" y="243.562" class="t t-s t-b" text-anchor="middle">3,55</text>
+<circle cx="537.1" cy="220.1" r="4.5" class="c-apl"/>
+<text x="537.143" y="210.15" class="t t-s t-b" text-anchor="middle">4,36</text>
+<circle cx="720.0" cy="171.1" r="4.5" class="c-apl"/>
+<text x="720" y="161.062" class="t t-s t-b" text-anchor="middle">5,55</text>
+<text x="732" y="167.062" class="t t-s k-apl t-b" text-anchor="start">medida: 5,55</text>
+<text x="86" y="452" class="t t-s t-m" text-anchor="start">Eficiencia medida: 97 %, 97 %, 89 %, 73 %, 69 % con 2, 3, 4, 6 y 8 hilos. Fracción secuencial aparente (Karp-Flatt): 2,8 %, 4,2 % y 6,3 % con 2, 4 y 8.</text>
+</svg></div><figcaption><b>La aceleración del filtro frente a la ley de Amdahl.</b> Eje horizontal: de 1 a 8 hilos. Línea verde de trazos: la aceleración ideal. Línea azul: la curva de Amdahl con la fracción secuencial <i>s</i> = 0,1 del capítulo 2 (leer y escribir la foto), que llega a 4,71 con 8 hilos. Puntos rosados: la medida real (1,95; 2,92; 3,55; 4,36; 5,55). Queda sobre la curva de Amdahl con <i>s</i> = 0,1 y bajo la recta ideal. La zona sombreada, de 5 a 8 hilos, es la de los hilos que comparten núcleo por <b>SMT</b> (<i>Simultaneous Multithreading</i>, multihilo simultáneo).</figcaption></figure><div class="prose"><p>Hay cuatro lecturas. <b>Primera</b>: la medida (3,55 con 4 hilos) supera la predicción de Amdahl con <i>s</i> = 0,1 (3,08). No es una contradicción: aquel 0,1 era un ejemplo pesimista, y la parte realmente secuencial de este filtro (crear los hilos, dividir las filas) es mucho menor, del 3 al 6 %. <b>Segunda</b>: aun así no es 4, ni 4 × 97 %. La eficiencia baja de 97 % a 89 % entre 3 y 4 hilos porque el procesador puede bajar su frecuencia cuando todos los núcleos trabajan (el turbo de 4,0 GHz no siempre se mantiene), porque los 4 hilos comparten la caché L3 (<i>Level 3</i>, la última y la mayor) y el ancho de banda de la memoria, y porque el reparto estático deja esperar al hilo más lento en la barrera. <b>Tercera</b>: del hilo 5 al 8 la aceleración sigue subiendo, de 3,55 a 5,55, aunque el equipo solo tiene 4 núcleos. Son hilos de SMT, dos por núcleo, que se vio en el <a href="https://aaramirez.github.io/arquitectura-del-computador/10-paralelismo-de-instrucciones.html" target="_blank" rel="noopener">capítulo 10 de Arquitectura</a>: comparten las unidades de ejecución, y ayudan porque, mientras un hilo espera una carga de memoria o una dependencia, el otro usa las unidades que quedan libres. No son núcleos extra: la eficiencia cae a 69 %. <b>Cuarta</b>: la fracción secuencial aparente crece de 2,8 % a 6,3 %, señal de costos que aumentan con los hilos y no de una parte secuencial fija.</p><p>Un aviso para lo que viene: este filtro escala bien porque cada hilo es <b>lento</b> (1 GFLOP/s, <i>giga floating-point operations per second</i>, mil millones de operaciones de punto flotante por segundo) y la memoria sobra. En el <a href="06-simd.html">capítulo 6</a>, el filtro vectorizado tarda unos 11 ms por hilo y con 4 hilos acelera solo 2,5 veces: cuando el cálculo se acelera, el límite pasa a las cachés y a la memoria, y manda el <i>roofline</i> del capítulo 3.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Compila el filtro con y sin OpenMP y cambia el número de hilos</h3></div><p>Vas a guardar el programa del filtro como <code>desenfoque.c</code>, compilarlo una vez como secuencial y otra con OpenMP, y correrlo con 1, 2, 4 y 8 hilos. Solo calcula en memoria; no escribe ni lee archivos.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">#include &lt;stdio.h&gt;</span>
+<span class="ln">#include &lt;stdlib.h&gt;</span>
+<span class="ln">#include &lt;time.h&gt;</span>
+<span class="ln">#ifdef _OPENMP</span>
+<span class="ln">#include &lt;omp.h&gt;</span>
+<span class="ln">#endif</span>
+<span class="ln"></span>
+<span class="ln">#define ANCHO 1920</span>
+<span class="ln">#define ALTO 1080</span>
+<span class="ln"></span>
+<span class="ln">static double ahora(void) {</span>
+<span class="ln">#ifdef _OPENMP</span>
+<span class="ln">    return omp_get_wtime();</span>
+<span class="ln">#else</span>
+<span class="ln">    struct timespec t;</span>
+<span class="ln">    timespec_get(&amp;t, TIME_UTC);</span>
+<span class="ln">    return t.tv_sec + t.tv_nsec * 1e-9;</span>
+<span class="ln">#endif</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static void foto_sintetica(float *img, int ancho, int alto) {</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float tablero = (((x / 64) + (y / 64)) % 2) ? 1.0f : 0.0f;</span>
+<span class="ln">            img[y * ancho + x] = 0.7f * tablero + 0.3f * (float)x / ancho;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static int limitar(int v, int lo, int hi) { return v &lt; lo ? lo : (v &gt; hi ? hi : v); }</span>
+<span class="ln"></span>
+<span class="ln">void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    float escala = 1.0f / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">    #pragma omp parallel for</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float suma = 0.0f;</span>
+<span class="ln">            for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">                int yy = limitar(y + dy, 0, alto - 1);</span>
+<span class="ln">                for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">                    int xx = limitar(x + dx, 0, ancho - 1);</span>
+<span class="ln">                    suma += ent[yy * ancho + xx];</span>
+<span class="ln">                }</span>
+<span class="ln">            }</span>
+<span class="ln">            sal[y * ancho + x] = suma * escala;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">int main(int argc, char **argv) {</span>
+<span class="ln">    int r = argc &gt; 1 ? atoi(argv[1]) : 4;</span>
+<span class="ln">    int reps = argc &gt; 2 ? atoi(argv[2]) : 5;</span>
+<span class="ln">    float *ent = malloc(sizeof(float) * ANCHO * ALTO);</span>
+<span class="ln">    float *sal = malloc(sizeof(float) * ANCHO * ALTO);</span>
+<span class="ln">    foto_sintetica(ent, ANCHO, ALTO);</span>
+<span class="ln">    desenfocar(ent, sal, ANCHO, ALTO, r);           /* calentamiento */</span>
+<span class="ln">    double mejor = 1e30;</span>
+<span class="ln">    for (int i = 0; i &lt; reps; i++) {</span>
+<span class="ln">        double t0 = ahora();</span>
+<span class="ln">        desenfocar(ent, sal, ANCHO, ALTO, r);</span>
+<span class="ln">        double t = ahora() - t0;</span>
+<span class="ln">        if (t &lt; mejor) mejor = t;</span>
+<span class="ln">    }</span>
+<span class="ln">    printf("radio %d: mejor de %d = %.2f ms\n", r, reps, mejor * 1e3);</span>
+<span class="ln">    free(ent);</span>
+<span class="ln">    free(sal);</span>
+<span class="ln">    return 0;</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 66 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>cl /O2 /openmp desenfoque.c /Fe:desenfoque.exe</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$env:OMP_NUM_THREADS = "1"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\desenfoque.exe 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$env:OMP_NUM_THREADS = "2"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\desenfoque.exe 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$env:OMP_NUM_THREADS = "4"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\desenfoque.exe 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$env:OMP_NUM_THREADS = "8"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.\desenfoque.exe 4</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>brew install libomp</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>clang -O2 -Xpreprocessor -fopenmp -I"$(brew --prefix libomp)/include" -L"$(brew --prefix libomp)/lib" -lomp desenfoque.c -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=1 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=2 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=4 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=8 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>gcc -O2 -fopenmp desenfoque.c -o desenfoque</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=1 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=2 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=4 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>OMP_NUM_THREADS=8 ./desenfoque 4</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>En Windows, <code>cl</code> es el compilador de Visual Studio: ábrelo desde «Developer PowerShell for VS». Con MSYS2 (un entorno de herramientas de código abierto para Windows) o con WSL (<i>Windows Subsystem for Linux</i>), usa los comandos de Linux (<code>gcc -O2 -fopenmp desenfoque.c -o desenfoque</code>; GCC es la <i>GNU Compiler Collection</i>, el compilador que responde a <code>gcc</code>).</span></li><li><span>En macOS, el Clang de Apple no trae OpenMP: <code>brew install libomp</code> instala el entorno de ejecución (Homebrew es el gestor de paquetes más usado de macOS), o puedes usar el GCC de Homebrew con los comandos de Linux.</span></li><li><span>Para la versión secuencial, compila lo mismo sin <code>-fopenmp</code> (o sin <code>/openmp</code>): el compilador ignora el <code>pragma</code>.</span></li></ol><p><b>Qué observar:</b> el tiempo con 1 hilo, y la aceleración (tiempo con 1 hilo entre tiempo con <i>P</i> hilos) con 2, 4 y 8. Compárala con la curva de Amdahl con <i>s</i> = 0,1 del capítulo 2 (1,82; 3,08; 4,71): en el equipo de referencia, con hilos POSIX, salió 1,95; 3,55 y 5,55. Fíjate en dónde la aceleración deja de subir y compara ese número con los núcleos físicos y los hilos lógicos de tu procesador (la práctica del capítulo 1). Compila la versión secuencial sin <code>-fopenmp</code> y comprueba que el tiempo con 1 hilo es casi el mismo: bifurcar y unir con un solo hilo casi no cuesta.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>El modelo <b>bifurcar y unir</b> (<i>fork-join</i>) reparte el trabajo en una región paralela y espera a todos en una barrera; entre regiones el programa es secuencial, y esa parte es la fracción <i>s</i> de Amdahl. <b>OpenMP</b> lo expresa con directivas: <code>parallel for</code> reparte las iteraciones, y las variables declaradas antes de la región son compartidas y las declaradas dentro son privadas (un <code>suma</code> compartido es una carrera). Cuando las iteraciones cuestan distinto, la <b>planificación</b> (<code>static</code>, <code>dynamic</code>, <code>guided</code>) decide cuánto se pierde esperando en la barrera: el filtro tiene costo uniforme y usa <code>static</code>. Una acumulación necesita una <b>reducción</b>, que da a cada hilo una copia privada y combina al final, aunque el resultado en punto flotante cambia con el número de hilos. Las <b>tareas</b> expresan la recursión, y el <b>robo de trabajo</b> las reparte con colas distribuidas y una garantía de tiempo, T_P ≤ T₁/P + O(T∞). El filtro acelera 3,55 veces con 4 hilos y 5,55 con 8, por encima de Amdahl con <i>s</i> = 0,1 pero lejos del ideal: la aceleración real la limitan las partes secuenciales, la frecuencia, las cachés y el hecho de que los hilos SMT no son núcleos. Divide, ejecuta en paralelo y une: <i>fork-join</i> con robo de trabajo es la forma por defecto de usar muchos núcleos.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Por qué un compilador sin OpenMP puede compilar el mismo archivo y dar el mismo resultado?</summary><p>Porque las directivas <code>#pragma omp</code> son indicaciones: un compilador que no las conoce las ignora y el programa corre en un solo hilo. Por eso la versión secuencial y la paralela comparten el código.</p></details><details><summary>En el filtro, ¿por qué <code>suma</code> no genera una carrera de datos y <code>suma</code> declarada fuera del bucle sí?</summary><p>Declarada dentro del bucle, cada hilo tiene la suya en su pila (privada). Declarada fuera, es una sola variable compartida que todos los hilos reinician y acumulan a la vez, y los resultados se mezclan.</p></details><details><summary>16 iteraciones de costo 1, 2, …, 16 en 4 hilos con <code>schedule(static)</code>: ¿cuánto tarda el bucle y cuál es la eficiencia? ¿Y con <code>guided</code>?</summary><p>Con <code>static</code>, 58 unidades (el hilo 3 hace las iteraciones 13 a 16, de costo 13 + 14 + 15 + 16), eficiencia 34 / 58 = 58,6 %. Con <code>guided</code>, 39 unidades y 87,2 %. El ideal es 136 / 4 = 34.</p></details><details><summary>¿Por qué <code>schedule(dynamic, 1)</code> puede ser peor que <code>schedule(static)</code> en un bucle donde todas las iteraciones cuestan lo mismo?</summary><p>Porque cada toma de una iteración exige una operación atómica sobre la cola compartida, un costo que <code>static</code> no paga, y no hay desbalance que compensar. Con 4 iteraciones de costo 8 por hilo y un costo de 1 por tomar cada una, <code>dynamic, 1</code> tarda 36 frente a 32.</p></details><details><summary>¿Por qué la suma de la foto con 2, 4 y 8 hilos no da exactamente lo mismo que con 1 hilo?</summary><p>Porque la suma de <code>float</code> no es asociativa: cada suma redondea, y cada número de hilos agrupa los sumandos en otro orden. Todos los resultados son correctos dentro del error de redondeo, pero distintos.</p></details><details><summary>En el robo de trabajo, ¿por qué el ladrón saca de arriba de la cola de la víctima y no de abajo?</summary><p>Porque arriba están las tareas más antiguas, las más cercanas a la raíz del árbol y por tanto las más grandes: una sola trae trabajo para mucho rato y los robos son raros. Además, el dueño y el ladrón usan extremos opuestos de la cola y casi nunca chocan.</p></details><details><summary>Una tarea recursiva suma 64 elementos y se divide hasta trozos de 4. Cada división cuesta 1 y cada elemento sumado, 1. ¿Cuáles son T₁, T∞ y la cota de Brent con 4 hilos?</summary><p>Hay 16 hojas y 15 divisiones: T₁ = 64 + 15 = 79. El camino más largo son 4 divisiones y una hoja de 4: T∞ = 8. La cota es 79/4 + 8 = 27,75.</p></details><details><summary>El filtro mide 3,55 con 4 hilos y 5,55 con 8. ¿Por qué no llega a 8?</summary><p>Porque solo hay 4 núcleos: los hilos 5 a 8 son SMT y comparten las unidades de ejecución de un núcleo. Además, la frecuencia puede bajar con todos los núcleos activos y la memoria y la L3 son compartidas.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué hace la cláusula <code>collapse(2)</code> y cuándo conviene en dos bucles anidados?<small>Pista: busca «OpenMP collapse clause nested loops».</small></li><li>¿Qué es la cláusula <code>nowait</code> y qué pasa con la barrera implícita al final de un <code>for</code>?<small>Pista: busca «OpenMP nowait barrier worksharing».</small></li><li>¿Para qué sirven las variables <code>OMP_PROC_BIND</code> y <code>OMP_PLACES</code> y por qué importan en un servidor de dos procesadores (NUMA, <i>Non-Uniform Memory Access</i>, acceso no uniforme a la memoria)?<small>Pista: busca «OpenMP thread affinity OMP_PLACES NUMA first touch».</small></li><li>¿Cómo funciona la cola doble de Chase y Lev, que permite a un hilo empujar y sacar sin cerrojo mientras otros roban?<small>Pista: busca «Chase-Lev dynamic circular work-stealing deque».</small></li><li>¿Qué hacen las cláusulas <code>grainsize</code> y <code>num_tasks</code> de <code>taskloop</code>, y cómo eligen el tamaño de cada tarea?<small>Pista: busca «OpenMP taskloop grainsize num_tasks».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="https://hpc-tutorials.llnl.gov/openmp/" target="_blank" rel="noopener">Tutorial de OpenMP del Lawrence Livermore National Laboratory <small>un recorrido completo con ejemplos de cada directiva y cláusula, en inglés</small></a><a class="vid" href="https://gcc.gnu.org/onlinedocs/libgomp/" target="_blank" rel="noopener">Manual de libgomp <small>la implementación de OpenMP de GCC, con las variables de entorno <code>OMP_*</code> y sus valores, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Work_stealing" target="_blank" rel="noopener">Work stealing, en Wikipedia <small>el algoritmo, su garantía de tiempo y las referencias al artículo de Blumofe y Leiserson, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Cilk" target="_blank" rel="noopener">Cilk, en Wikipedia <small>la historia del lenguaje y el artículo de Cilk-5, en inglés</small></a><a class="vid" href="https://docs.rs/rayon/latest/rayon/" target="_blank" rel="noopener">Rayon <small>la documentación de la biblioteca de paralelismo de datos de Rust, en inglés</small></a><a class="vid" href="https://uxlfoundation.github.io/oneTBB/" target="_blank" rel="noopener">oneTBB <small>la documentación de la biblioteca de C++ con <code>parallel_for</code>, <code>parallel_reduce</code> y tareas, en inglés</small></a><a class="vid" href="https://blog.rust-lang.org/2017/11/14/Fearless-Concurrency-In-Firefox-Quantum/" target="_blank" rel="noopener">Fearless Concurrency in Firefox Quantum <small>el relato del proyecto Stylo y de cómo Rust evitó las carreras de datos, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="05-lab-1"]');
+  const $=id=>raiz.querySelector('#p05a-'+id);
+  const nf=(n,d)=>n.toFixed(d).replace('.',',');
+  const COL=[['--c-tra-s','--c-tra'],['--c-red-s','--c-red'],['--c-enl-s','--c-enl'],['--c-fis-s','--c-fis'],['--c-apl-s','--c-apl'],['--d-casa-s','--d-casa'],['--d-sis-s','--d-sis'],['--d-inet-s','--d-inet']];
+  function costos(N){
+    const t=$('cos').value,c=[];
+    if(t==='creciente')for(let i=0;i<N;i++)c.push(i+1);
+    else if(t==='uniforme')for(let i=0;i<N;i++)c.push(8);
+    else if(t==='pesada'){for(let i=0;i<N;i++)c.push(2);c[N-1]=32;}
+    else{let s=12345;for(let i=0;i<N;i++){s=(s*1103515245+12345)&0x7fffffff;c.push(1+Math.floor(s/0x80000000*16));}}
+    return c;
+  }
+  /* devuelve bloques {h,a,b,it,ov}, el fin de cada hilo y el número de trozos */
+  function planificar(c,P,modo,ov){
+    const N=c.length,t=new Array(P).fill(0),bq=[];let trozos=0;
+    if(modo==='static'){
+      const q=Math.floor(N/P),r=N%P;let i=0;
+      for(let h=0;h<P;h++){const n=q+(h<r?1:0);if(n>0)trozos++;for(let k=i;k<i+n;k++){bq.push({h,a:t[h],b:t[h]+c[k],it:k});t[h]+=c[k];}i+=n;}
+    }else if(modo==='static1'){
+      for(let k=0;k<N;k++){const h=k%P;bq.push({h,a:t[h],b:t[h]+c[k],it:k});t[h]+=c[k];}trozos=N;
+    }else{
+      let i=0;
+      while(i<N){
+        let h=0;for(let x=1;x<P;x++)if(t[x]<t[h])h=x;
+        let n=modo==='dyn1'?1:modo==='dyn4'?4:Math.max(1,Math.ceil((N-i)/P));
+        n=Math.min(n,N-i);
+        if(ov>0){bq.push({h,a:t[h],b:t[h]+ov,it:-1});t[h]+=ov;}
+        for(let k=i;k<i+n;k++){bq.push({h,a:t[h],b:t[h]+c[k],it:k});t[h]+=c[k];}
+        i+=n;trozos++;
+      }
+    }
+    return {bq,t,trozos};
+  }
+  function pintar(){
+    const N=+$('n').value,P=+$('p').value,ov=+$('s').value,modo=$('pla').value;
+    $('n-o').textContent=N;$('p-o').textContent=P;$('s-o').textContent=nf(ov,1).replace(',0','');
+    const c=costos(N),total=c.reduce((a,b)=>a+b,0);
+    const r=planificar(c,P,modo,(modo==='static'||modo==='static1')?0:ov);
+    const mk=Math.max(...r.t),ideal=total/P,T=Math.max(mk,ideal)*1.02;
+    let h='';
+    for(let k=0;k<P;k++){
+      const col=COL[k];
+      let f='<div class="p05a-fila"><b>hilo '+k+'</b><div class="p05a-pista">';
+      for(const b of r.bq)if(b.h===k){
+        if(b.it<0)f+='<span class="p05a-ov" style="left:'+(100*b.a/T)+'%;width:'+(100*(b.b-b.a)/T)+'%" title="pide un trozo"></span>';
+        else f+='<span class="p05a-bq" style="left:'+(100*b.a/T)+'%;width:'+(100*(b.b-b.a)/T)+'%;background:var('+col[0]+');border-color:var('+col[1]+')" title="iteración '+b.it+', costo '+c[b.it]+'">'+(b.it+1)+'</span>';
+      }
+      if(r.t[k]<mk)f+='<span class="p05a-esp" style="left:'+(100*r.t[k]/T)+'%;width:'+(100*(mk-r.t[k])/T)+'%" title="espera en la barrera"></span>';
+      f+='<span class="p05a-ideal" style="left:'+(100*ideal/T)+'%"></span></div></div>';
+      h+=f;
+    }
+    let eje='<div class="p05a-eje"><b></b><span>';
+    const paso=T>80?20:T>40?10:5;
+    for(let x=0;x<=T;x+=paso)eje+='<i style="left:'+(100*x/T)+'%">'+x+'</i>';
+    eje+='</span></div>';
+    $('g').innerHTML=h+eje;
+    const efic=100*ideal/mk,ace=total/mk;
+    const hMax=r.t.indexOf(mk),hMin=r.t.indexOf(Math.min(...r.t));
+    const nombre={static:'schedule(static)',static1:'schedule(static, 1)',dyn1:'schedule(dynamic, 1)',dyn4:'schedule(dynamic, 4)',guided:'schedule(guided)'}[modo];
+    $('out').innerHTML='<span>'+nombre+' con '+P+' hilos y '+N+' iteraciones (trabajo total '+nf(total,0)+'): el bucle termina en <b>'+nf(mk,1).replace(',0','')+'</b> unidades; el ideal sería '+nf(ideal,1).replace(',0','')+'. Aceleración '+nf(ace,2)+' sobre un solo hilo, eficiencia <b>'+nf(efic,1)+' %</b>. El hilo '+hMax+' es el último en acabar y el hilo '+hMin+' espera '+nf(mk-r.t[hMin],1).replace(',0','')+' unidades en la barrera. Se repartieron '+r.trozos+' trozos'+((modo==='static'||modo==='static1')?' (decididos antes de empezar, sin costo).':'.')+'</span>';
+  }
+  ['cos','pla','n','p','s'].forEach(k=>$(k).addEventListener('input',pintar));
+  pintar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="05-lab-2"]');
+  const $=id=>raiz.querySelector('#p05b-'+id);
+  const nf=(n,d)=>n.toFixed(d).replace('.',',');
+  let W,t,N,U,P,sem,pasos,robos,fallos,hechos,log,temp,ultRobo;
+  const rnd=()=>{sem=(sem*1103515245+12345)&0x7fffffff;return sem/0x80000000;};
+  const med=(lo,hi)=>lo+Math.floor((hi-lo)/2);
+  function interno(lo,hi){return hi-lo>U?1+interno(lo,med(lo,hi))+interno(med(lo,hi),hi):0;}
+  function prof(lo,hi){return hi-lo>U?1+Math.max(prof(lo,med(lo,hi)),prof(med(lo,hi),hi)):hi-lo;}
+  function reiniciar(){
+    clearInterval(temp);temp=null;$('auto').textContent='Animar';
+    N=+$('n').value;U=+$('u').value;P=+$('p').value;$('n-o').textContent=N;$('p-o').textContent=P;
+    sem=2024;t=0;robos=0;fallos=0;hechos=0;log=[];ultRobo=null;
+    W=[];for(let k=0;k<P;k++)W.push({cur:null,cola:[],tira:[]});
+    W[0].cola.push({lo:0,hi:N});
+    pintar();
+  }
+  function paso(){
+    if(hechos>=N)return;
+    t++;ultRobo=null;
+    for(let k=0;k<P;k++){
+      const w=W[k];
+      if(!w.cur&&w.cola.length)w.cur=w.cola.pop();
+      if(w.cur){
+        const c=w.cur,tam=c.hi-c.lo;
+        if(c.rest===undefined&&tam>U){
+          const m=med(c.lo,c.hi);w.cola.push({lo:m,hi:c.hi});w.cur={lo:c.lo,hi:m};
+          w.tira.push('d');log.push('t='+t+': el hilo '+k+' divide ['+c.lo+','+c.hi+') y empuja ['+m+','+c.hi+') abajo');
+        }else{
+          if(c.rest===undefined)c.rest=tam;
+          c.rest--;hechos++;w.tira.push('w');
+          if(c.rest===0)w.cur=null;
+        }
+      }else{
+        let v=Math.floor(rnd()*(P-1));if(v>=k)v++;
+        const q=W[v].cola;
+        if(q.length){const tk=q.shift();w.cur=tk;robos++;w.tira.push('r');ultRobo={k,v};
+          log.push('t='+t+': el hilo '+k+' roba ['+tk.lo+','+tk.hi+') de arriba de la cola del hilo '+v);}
+        else{fallos++;w.tira.push('i');}
+      }
+    }
+    pintar();
+  }
+  function pintar(){
+    let h='';
+    for(let k=0;k<P;k++){
+      const w=W[k];let cl='p05b-cur',tx='sin tarea';
+      const ult=w.tira[w.tira.length-1];
+      if(w.cur){const c=w.cur;tx='tarea ['+c.lo+','+c.hi+')'+(c.rest!==undefined?', faltan '+c.rest:', sin dividir');cl+=ult==='r'?' rob':ult==='d'?' div':' on';}
+      let cola='';
+      w.cola.forEach((x,i)=>{cola+='<span>'+x.lo+'–'+x.hi+'</span>';});
+      if(!w.cola.length)cola='<em style="font-size:.72rem;color:var(--muted)">cola vacía</em>';
+      const tira=w.tira.map(a=>'<i style="background:var(--'+(a==='w'?'c-enl':a==='d'?'c-tra':a==='r'?'c-apl':'line')+')"></i>').join('');
+      h+='<div class="p05b-h"><b>Hilo '+k+'</b><div class="'+cl+'">'+tx+'</div><div class="p05b-ext"><span>← arriba: aquí se roba</span><span>abajo: aquí trabaja el dueño →</span></div><div class="p05b-cola">'+cola+'</div><div class="p05b-tira">'+tira+'</div></div>';
+    }
+    $('g').innerHTML=h;
+    $('reg').innerHTML=log.slice(-7).map(s=>'<span>'+s+'</span>').join('')||'<span>Pulsa «Un paso» o «Animar».</span>';
+    const T1=N+interno(0,N),Tinf=prof(0,N),brent=T1/P+Tinf;
+    let s='';
+    if(hechos>=N){
+      s='Terminó en <b>'+t+'</b> unidades de tiempo con '+P+' hilos. Trabajo T₁ = '+T1+', profundidad T∞ = '+Tinf+'. Cota de Brent T₁/P + T∞ = '+nf(brent,2)+'. Aceleración sobre un hilo: '+nf(T1/t,2)+' (ideal '+P+'). Hubo '+robos+' robos con éxito y '+fallos+' intentos fallidos: pocos robos, porque cada uno trae trabajo para rato.';
+    }else{
+      s='Tiempo '+t+'. Hecho: '+hechos+' de '+N+' elementos. Robos hasta ahora: '+robos+'. Intentos fallidos: '+fallos+'. Con estos parámetros T₁ = '+T1+' (N más '+interno(0,N)+' divisiones), T∞ = '+Tinf+' y la cota de Brent con '+P+' hilos es '+nf(brent,2)+'.';
+    }
+    $('out').innerHTML='<span>'+s+'</span>';
+  }
+  $('paso').addEventListener('click',paso);
+  $('fin').addEventListener('click',()=>{let g=0;while(hechos<N&&g++<5000)paso();});
+  $('auto').addEventListener('click',()=>{
+    if(temp){clearInterval(temp);temp=null;$('auto').textContent='Animar';return;}
+    $('auto').textContent='Pausa';
+    temp=setInterval(()=>{paso();if(hechos>=N){clearInterval(temp);temp=null;$('auto').textContent='Animar';}},350);
+  });
+  $('reini').addEventListener('click',reiniciar);
+  ['n','u','p'].forEach(k=>$(k).addEventListener('input',reiniciar));
+  reiniciar();
+})();
+</script>
+</body>
+</html>

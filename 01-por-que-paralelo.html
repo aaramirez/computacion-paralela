@@ -1,0 +1,1536 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Por qué paralelo · Computación paralela y GPU · Computación paralela y GPU</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css" integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous" referrerpolicy="no-referrer">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="por-que-paralelo">
+<header class="topbar"><a class="brand" href="index.html">Computación <b>paralela</b> y GPU</a><span class="eyebrow">Curso visual e interactivo · Computación</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 01 DE 12</span><h1>Por qué todo se volvió paralelo</h1><p class="lede">Hasta 2005, un programa lento se arreglaba esperando al procesador del año siguiente. Después, los procesadores dejaron de subir de frecuencia y empezaron a sumar núcleos, vectores anchos y aceleradores, y esa ganancia ya no llega sola: hay que escribir el programa para recibirla. Este capítulo cuenta por qué ocurrió, nombra los tipos de paralelismo y presenta los dos programas que el curso acelera capítulo a capítulo, el filtro de desenfoque y la multiplicación de matrices, con la medición de su versión de un hilo.</p></header>
+<p class="aviso-curado" role="note">El material de Computación está en proceso de curado: puede tener errores.</p>
+<section><h2>La ley de Moore sigue, la escala de Dennard terminó: el muro de potencia de 2005</h2><div class="analogia"><b>Imagínalo así</b><p>Una autopista de un solo carril. Durante años, la manera de llevar más gente más rápido fue subir el límite de velocidad: cada generación de autos corría más. Un día los autos más veloces gastaban tanto combustible y se calentaban tanto que ya no era seguro ir más rápido. Desde entonces se agregan carriles. Pero un carril nuevo no acorta el viaje de un solo auto: solo ayuda si hay muchos autos viajando a la vez. Los programas son los autos, y casi todos fueron escritos para un solo carril.</p></div><div class="prose"><p>En 1965, Gordon Moore observó que el número de componentes por circuito integrado se duplicaba cada año; en 1975 corrigió el ritmo a una duplicación cada dos años. La <b>ley de Moore</b> (<i>Moore's law</i>) ha seguido valiendo, con retoques, durante más de cincuenta años. La gráfica de abajo, con los datos recopilados por Karl Rupp, lo muestra: de unos 2.300 transistores en 1971 a decenas de miles de millones en 2021. Un ajuste de los puntos da una duplicación cada 1,9 años hasta 2005 y cada 2,0 años después. Moore no se rompió.</p><p>Lo que sí se rompió está en las otras líneas. Hasta 2005 la <b>frecuencia</b> (<i>clock rate</i>), los ciclos por segundo, crecía cerca del 33 % al año, y con ella el rendimiento de un solo hilo, cerca del 45 % al año. Después la frecuencia se quedó plana en unos pocos GHz y el rendimiento por hilo pasó a crecer cerca del 12 % al año. Lo que creció en su lugar fue el número de núcleos: de uno o dos hasta 2004 a más de doscientos en los procesadores de servidor de 2021.</p></div><figure class="fig fig-comparacion" id="01-diagrama-1"><div class="lienzo"><svg viewBox="0 0 860 476" style="min-width:760px" role="img" aria-label="Gráfica logarítmica de 1971 a 2021 con cinco series de procesadores comerciales según los datos de Karl Rupp. Los transistores siguen subiendo sin pausa y se duplican cada dos años antes y después de 2005. La frecuencia sube alrededor de 33 por ciento al año hasta 2005 y después se queda plana entre 1.000 y 5.000 MHz. La potencia deja de crecer al ritmo anterior. El rendimiento de un hilo pasa de crecer cerca de 45 por ciento al año a cerca de 12. Los núcleos lógicos eran 1 o 2 hasta 2004 y después suben hasta 208. Una línea vertical marca 2005." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">CINCUENTA AÑOS DE PROCESADORES, ESCALA LOGARÍTMICA: CADA PUNTO ES UN PROCESADOR COMERCIAL</text>
+<rect x="451.69" y="56" width="188.31" height="354" rx="0" class="caja" style="opacity:.45"/>
+<path d="M64 410L640 410" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="414" class="t t-s t-m" text-anchor="end">0,1</text>
+<path d="M64 370.67L640 370.67" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="374.67" class="t t-s t-m" text-anchor="end">1</text>
+<path d="M64 331.33L640 331.33" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="335.33" class="t t-s t-m" text-anchor="end">10</text>
+<path d="M64 292L640 292" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="296" class="t t-s t-m" text-anchor="end">100</text>
+<path d="M64 252.67L640 252.67" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="256.67" class="t t-s t-m" text-anchor="end">1.000</text>
+<path d="M64 213.33L640 213.33" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="217.33" class="t t-s t-m" text-anchor="end">10.000</text>
+<path d="M64 174L640 174" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="178" class="t t-s t-m" text-anchor="end">100.000</text>
+<path d="M64 134.67L640 134.67" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="138.67" class="t t-s t-m" text-anchor="end">1 M</text>
+<path d="M64 95.33L640 95.33" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="99.33" class="t t-s t-m" text-anchor="end">10 M</text>
+<path d="M64 56L640 56" class="ln" style="stroke-width:.6;opacity:.45"/>
+<text x="58" y="60" class="t t-s t-m" text-anchor="end">100 M</text>
+<path d="M64 410L64 415" class="ln"/>
+<text x="64" y="430" class="t t-s t-m" text-anchor="middle">1970</text>
+<path d="M174.77 410L174.77 415" class="ln"/>
+<text x="174.77" y="430" class="t t-s t-m" text-anchor="middle">1980</text>
+<path d="M285.54 410L285.54 415" class="ln"/>
+<text x="285.54" y="430" class="t t-s t-m" text-anchor="middle">1990</text>
+<path d="M396.31 410L396.31 415" class="ln"/>
+<text x="396.31" y="430" class="t t-s t-m" text-anchor="middle">2000</text>
+<path d="M507.08 410L507.08 415" class="ln"/>
+<text x="507.08" y="430" class="t t-s t-m" text-anchor="middle">2010</text>
+<path d="M617.85 410L617.85 415" class="ln"/>
+<text x="617.85" y="430" class="t t-s t-m" text-anchor="middle">2020</text>
+<path d="M64 410L640 410" class="ln"/>
+<path d="M451.69 48L451.69 410" class="ln ln-d" style="stroke-width:1.8"/>
+<text x="445.69" y="44" class="t t-s t-b" text-anchor="end">2005: se acaba la escala de Dennard</text>
+<circle cx="84.77" cy="356.38" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="89.56" cy="349" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="111.93" cy="339.78" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="169.98" cy="313.05" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="200.33" cy="286.78" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="240.27" cy="274.79" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="244" cy="290.46" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="270.63" cy="288.62" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="279.68" cy="249.44" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="291.93" cy="249.44" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="312.17" cy="249.44" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="315.36" cy="233.31" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="315.36" cy="250.82" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="319.09" cy="243.45" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="323.35" cy="233.31" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="323.35" cy="254.05" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="337.73" cy="241.6" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="337.73" cy="235.15" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="345.72" cy="213.95" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="348.91" cy="233.31" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="353.7" cy="223.63" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="355.83" cy="219.94" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="355.83" cy="230.54" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="356.9" cy="227.78" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="361.16" cy="213.95" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="367.02" cy="223.63" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="368.08" cy="231" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="369.15" cy="215.33" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="370.21" cy="218.1" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="384.06" cy="206.11" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="386.72" cy="214.41" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="387.25" cy="219.48" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="390.45" cy="214.41" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="390.45" cy="200.12" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="398.44" cy="199.66" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="403.76" cy="195.51" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="403.76" cy="190.9" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="408.56" cy="195.05" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="409.62" cy="188.6" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="414.95" cy="197.35" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="416.54" cy="190.9" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="422.93" cy="183.99" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="427.2" cy="190.44" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="428.26" cy="160.48" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="434.12" cy="166.93" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="435.18" cy="184.45" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="436.78" cy="172.92" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="449.56" cy="170.16" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="449.56" cy="172.92" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="449.56" cy="156.79" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="459.68" cy="159.56" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="460.75" cy="172" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="462.34" cy="154.95" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="463.41" cy="171.54" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="472.46" cy="151.26" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="472.46" cy="166.47" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="472.99" cy="158.64" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="473.53" cy="155.41" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="473.53" cy="143.89" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="474.59" cy="166.93" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="480.98" cy="143.89" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="482.05" cy="159.56" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="482.58" cy="138.35" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="483.11" cy="171.54" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="484.71" cy="146.19" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="487.37" cy="148.49" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="490.04" cy="149.88" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="498.02" cy="148.03" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="499.09" cy="138.82" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="503.35" cy="120.38" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="503.88" cy="123.6" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="509.21" cy="149.88" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="511.34" cy="130.06" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="519.93" cy="131.98" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="521.7" cy="118.34" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="528.12" cy="131.55" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="533.66" cy="119.71" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="533.77" cy="120.44" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="536.98" cy="121.99" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="539.2" cy="131.55" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="544.74" cy="107.17" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="549.17" cy="109.75" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="553.16" cy="109.75" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="556.92" cy="110.15" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="560.25" cy="118.34" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="560.36" cy="111.86" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="560.47" cy="104.94" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="577.19" cy="100.94" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="580.96" cy="99.15" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="590.15" cy="84.19" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="600.12" cy="99.15" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="601.23" cy="82.58" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="610.09" cy="99.15" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="615.63" cy="71.87" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="618.95" cy="76.34" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="627.82" cy="87.3" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="637.78" cy="65.6" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="638.89" cy="65.25" r="2.2" class="k-tra" style="opacity:.7"/>
+<circle cx="638.89" cy="66.21" r="2.2" class="k-tra" style="opacity:.7"/>
+<path d="M240.27 288.45L449.56 170.25" class="ln s-tra" style="stroke-width:1.8"/>
+<path d="M459.68 162.87L638.89 67.68" class="ln s-tra" style="stroke-width:1.8"/>
+<circle cx="270.63" cy="295.07" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="279.68" cy="303.83" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="292.46" cy="301.99" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="312.17" cy="293.69" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="315.36" cy="282.17" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="315.36" cy="274.79" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="319.09" cy="272.03" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="323.35" cy="277.1" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="338.26" cy="270.64" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="338.26" cy="261.42" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="345.72" cy="252.21" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="348.91" cy="267.88" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="353.7" cy="254.05" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="353.7" cy="253.13" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="355.83" cy="259.58" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="355.83" cy="247.14" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="361.69" cy="242.53" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="367.02" cy="248.52" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="368.08" cy="242.99" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="369.68" cy="255.89" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="370.21" cy="246.21" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="384.06" cy="231" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="387.25" cy="238.38" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="387.25" cy="250.36" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="390.45" cy="235.61" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="390.98" cy="242.07" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="398.44" cy="231.92" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="403.76" cy="225.93" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="408.56" cy="223.63" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="409.62" cy="221.32" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="414.95" cy="227.78" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="416.01" cy="221.32" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="422.93" cy="214.41" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="427.73" cy="215.79" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="428.26" cy="214.41" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="434.12" cy="213.03" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="435.18" cy="211.18" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="436.78" cy="208.42" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="449.56" cy="202.42" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="449.56" cy="204.73" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="449.56" cy="200.58" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="460.21" cy="204.27" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="461.28" cy="200.58" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="472.46" cy="202.42" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="472.99" cy="200.58" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="473.53" cy="191.82" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="474.59" cy="198.74" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="482.58" cy="193.67" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="483.11" cy="207.49" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="486.84" cy="201.04" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="499.32" cy="191.17" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="501.54" cy="200.58" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="503.75" cy="190.66" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="510.4" cy="188.82" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="512.62" cy="197.14" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="519.93" cy="187.26" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="521.7" cy="190.08" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="528.12" cy="192.94" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="533.66" cy="194.01" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="533.77" cy="183.01" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="539.2" cy="192.94" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="549.17" cy="183.01" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="553.16" cy="183.01" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="560.25" cy="181.1" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="560.36" cy="181.36" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="560.47" cy="181.1" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="577.19" cy="179.17" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="591.04" cy="178.27" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="591.15" cy="177.06" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="610.09" cy="175.63" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="615.63" cy="178.18" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="618.95" cy="174.17" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="620.06" cy="174.49" r="2.2" class="k-red" style="opacity:.7"/>
+<circle cx="632.25" cy="173.12" r="2.2" class="k-red" style="opacity:.7"/>
+<path d="M270.63 304.8L449.56 202.07" class="ln s-red" style="stroke-width:1.8"/>
+<path d="M460.21 201.83L632.25 171.21" class="ln s-red" style="stroke-width:1.8"/>
+<circle cx="84.77" cy="376.66" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="89.03" cy="382.19" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="111.93" cy="358.68" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="169.98" cy="343.01" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="200.33" cy="339.78" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="240.27" cy="323.19" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="244" cy="323.19" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="270.63" cy="307.52" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="279.68" cy="315.82" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="291.93" cy="310.74" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="312.17" cy="299.22" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="315.36" cy="300.6" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="315.36" cy="291.85" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="319.09" cy="280.32" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="323.35" cy="298.76" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="323.35" cy="307.52" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="337.73" cy="284.93" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="337.73" cy="273.41" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="345.72" cy="273.41" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="348.91" cy="293.69" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="353.17" cy="280.32" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="355.83" cy="280.32" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="356.9" cy="293.69" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="361.16" cy="264.19" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="367.02" cy="276.17" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="368.08" cy="263.27" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="369.15" cy="277.56" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="370.21" cy="273.41" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="383.53" cy="264.65" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="386.72" cy="273.41" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="387.25" cy="268.34" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="390.45" cy="266.03" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="390.45" cy="264.19" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="398.44" cy="257.74" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="403.76" cy="252.67" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="408.56" cy="254.51" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="409.62" cy="240.68" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="414.95" cy="256.35" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="416.01" cy="246.67" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="422.93" cy="238.84" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="427.2" cy="242.53" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="428.26" cy="252.67" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="434.12" cy="249.9" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="435.18" cy="239.3" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="436.25" cy="242.53" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="449.56" cy="236.07" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="449.56" cy="241.6" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="450.09" cy="230.54" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="459.68" cy="232.85" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="461.28" cy="235.15" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="462.34" cy="249.44" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="462.88" cy="238.84" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="472.46" cy="230.54" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="472.46" cy="236.07" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="474.06" cy="235.61" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="474.59" cy="238.38" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="480.98" cy="234.23" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="482.05" cy="226.39" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="482.05" cy="228.7" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="483.11" cy="240.68" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="484.71" cy="246.67" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="486.84" cy="240.68" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="486.84" cy="238.38" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="490.04" cy="233.77" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="498.02" cy="236.99" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="499.09" cy="232.39" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="500.69" cy="236.07" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="503.35" cy="236.07" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="503.88" cy="232.39" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="509.21" cy="238.38" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="519.93" cy="231.41" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="521.7" cy="237.71" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="528.12" cy="233.9" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="533.66" cy="233.34" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="533.77" cy="234.48" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="536.98" cy="230.32" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="539.2" cy="237.01" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="544.74" cy="249.55" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="549.17" cy="235.7" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="553.16" cy="235.08" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="556.92" cy="230.32" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="560.25" cy="232.8" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="560.36" cy="236.34" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="560.47" cy="238.44" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="577.19" cy="239.2" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="579.08" cy="245.74" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="580.96" cy="228.99" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="590.15" cy="239.2" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="591.04" cy="239.99" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="591.15" cy="237.01" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="600.12" cy="231.76" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="601.23" cy="249.55" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="610.09" cy="235.7" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="615.63" cy="238.81" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="618.95" cy="234.48" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="620.06" cy="235.7" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="627.82" cy="232.8" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="632.25" cy="238.44" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="637.78" cy="232.8" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="638.89" cy="252.67" r="2.2" class="k-fis" style="opacity:.7"/>
+<circle cx="638.89" cy="236.34" r="2.2" class="k-fis" style="opacity:.7"/>
+<path d="M240.27 328.43L450.09 236.45" class="ln s-fis" style="stroke-width:1.8"/>
+<path d="M459.68 235.69L638.89 237.93" class="ln s-fis" style="stroke-width:1.8"/>
+<circle cx="84.77" cy="384.49" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="89.56" cy="385.42" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="111.93" cy="372.05" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="169.98" cy="361.45" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="200.33" cy="351.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="240.27" cy="363.29" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="244" cy="351.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="270.63" cy="347.16" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="279.68" cy="353.15" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="291.93" cy="349.46" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="312.17" cy="340.24" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="315.36" cy="325.03" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="319.09" cy="309.82" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="323.35" cy="351.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="323.35" cy="326.42" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="337.73" cy="313.51" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="337.73" cy="351.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="345.72" cy="303.83" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="348.91" cy="323.19" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="353.7" cy="310.74" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="355.3" cy="312.13" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="355.83" cy="331.03" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="356.9" cy="329.18" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="361.69" cy="306.14" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="367.02" cy="315.82" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="368.08" cy="309.36" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="369.15" cy="322.27" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="370.21" cy="311.21" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="384.06" cy="293.69" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="387.25" cy="312.59" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="387.25" cy="325.49" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="390.45" cy="322.27" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="390.45" cy="318.58" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="398.44" cy="309.36" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="403.76" cy="304.29" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="403.76" cy="319.5" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="408.56" cy="297.84" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="409.62" cy="297.38" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="414.95" cy="292.31" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="416.54" cy="301.53" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="422.93" cy="304.29" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="427.73" cy="300.14" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="428.26" cy="292.31" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="434.12" cy="284.47" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="435.18" cy="296.92" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="436.78" cy="294.15" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="449.56" cy="294.15" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="449.56" cy="289.54" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="450.09" cy="291.85" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="459.68" cy="287.7" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="460.75" cy="294.61" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="462.34" cy="297.38" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="463.41" cy="315.82" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="472.46" cy="287.7" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="472.99" cy="299.22" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="472.99" cy="288.16" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="473.53" cy="296.92" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="474.59" cy="311.67" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="480.98" cy="287.24" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="482.58" cy="291.85" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="483.64" cy="311.67" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="484.71" cy="294.61" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="486.84" cy="296.46" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="487.37" cy="292.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="490.04" cy="299.22" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="498.02" cy="292.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="499.09" cy="287.24" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="501.22" cy="288.16" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="502.28" cy="292.77" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="503.35" cy="287.24" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="511.34" cy="283.09" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="519.93" cy="287.52" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="521.7" cy="287.52" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="528.12" cy="292.88" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="533.66" cy="286.25" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="533.77" cy="287.52" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="536.98" cy="280.16" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="539.2" cy="289.61" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="544.74" cy="273.23" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="549.17" cy="287.52" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="553.16" cy="284.51" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="556.92" cy="280.16" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="560.25" cy="286.87" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="560.36" cy="286.87" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="560.47" cy="286.25" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="577.19" cy="285.65" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="579.08" cy="276.69" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="590.15" cy="281.96" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="591.04" cy="286.25" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="591.15" cy="279.74" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="600.12" cy="281.04" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="601.23" cy="276.35" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="610.09" cy="279.74" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="615.63" cy="278.15" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="618.95" cy="274.41" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="620.06" cy="279.74" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="627.82" cy="313.75" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="632.25" cy="273.81" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="637.78" cy="312.57" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="638.89" cy="264.51" r="2.2" class="k-apl" style="opacity:.7"/>
+<circle cx="638.89" cy="292" r="2.2" class="k-apl" style="opacity:.7"/>
+<path d="M240.27 358.24L450.09 289.78" class="ln s-apl" style="stroke-width:1.8"/>
+<path d="M459.68 295.41L638.89 280.34" class="ln s-apl" style="stroke-width:1.8"/>
+<circle cx="84.77" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="89.03" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="111.4" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="170.51" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="200.33" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="240.27" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="244" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="270.63" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="279.68" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="291.93" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="311.63" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="315.36" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="318.56" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="323.35" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="337.73" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="345.72" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="349.44" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="353.17" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="357.43" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="361.69" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="365.95" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="368.08" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="370.75" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="383.53" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="387.25" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="390.98" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="398.44" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="403.76" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="408.56" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="414.41" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="416.01" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="422.4" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="426.66" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="428.79" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="433.05" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="435.18" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="437.31" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="449.56" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="450.09" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="459.68" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="460.75" cy="370.67" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="462.34" cy="335.15" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="463.41" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="471.93" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="474.59" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="480.98" cy="346.99" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="482.05" cy="333.13" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="482.05" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="483.64" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="484.71" cy="335.15" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="486.84" cy="346.99" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="490.04" cy="358.83" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="498.02" cy="351.9" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="498.56" cy="346.99" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="501.22" cy="346.99" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="502.82" cy="351.9" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="503.88" cy="335.15" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="503.88" cy="340.06" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="509.21" cy="323.3" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="519.93" cy="328.22" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="521.7" cy="319.49" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="528.12" cy="335.15" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="533.66" cy="323.3" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="533.77" cy="323.3" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="536.98" cy="311.46" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="539.2" cy="323.3" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="544.74" cy="277.05" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="549.17" cy="316.38" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="553.16" cy="312.57" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="556.92" cy="299.62" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="560.25" cy="323.3" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="560.36" cy="316.38" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="560.47" cy="309.45" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="577.19" cy="306.02" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="579.08" cy="274.91" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="580.96" cy="292.7" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="590.15" cy="299.62" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="591.04" cy="306.02" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="591.15" cy="301.9" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="600.12" cy="294.18" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="601.23" cy="295.81" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="610.09" cy="301.9" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="615.63" cy="287.78" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="618.95" cy="287.78" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="620.06" cy="301.9" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="627.82" cy="335.15" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="632.25" cy="295.81" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="637.78" cy="331.33" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="638.89" cy="279.49" r="2.2" class="k-enl" style="opacity:.7"/>
+<circle cx="638.89" cy="299.62" r="2.2" class="k-enl" style="opacity:.7"/>
+<path d="M240.27 371.41L450.09 369.61" class="ln s-enl" style="stroke-width:1.8"/>
+<path d="M459.68 353.8L638.89 287.48" class="ln s-enl" style="stroke-width:1.8"/>
+<text x="664" y="60" class="t t-xs t-b t-m">TENDENCIA DE LOS PUNTOS</text>
+<text x="664" y="74" class="t t-xs t-m">(por año, antes y después de 2005)</text>
+<circle cx="669" cy="102" r="5" class="k-tra"/>
+<text x="680" y="106" class="t t-s t-b">Transistores (miles)</text>
+<text x="680" y="123" class="t t-s">antes +44 %</text>
+<text x="680" y="138" class="t t-s t-b">después +41 %</text>
+<circle cx="669" cy="164" r="5" class="k-red"/>
+<text x="680" y="168" class="t t-s t-b">Rendimiento de un hilo (SPECint)</text>
+<text x="680" y="185" class="t t-s">antes +45 %</text>
+<text x="680" y="200" class="t t-s t-b">después +12 %</text>
+<circle cx="669" cy="226" r="5" class="k-fis"/>
+<text x="680" y="230" class="t t-s t-b">Frecuencia (MHz)</text>
+<text x="680" y="247" class="t t-s">antes +33 %</text>
+<text x="680" y="262" class="t t-s t-b">después ≈ 0 %</text>
+<circle cx="669" cy="288" r="5" class="k-apl"/>
+<text x="680" y="292" class="t t-s t-b">Potencia típica (W)</text>
+<text x="680" y="309" class="t t-s">antes +24 %</text>
+<text x="680" y="324" class="t t-s t-b">después +6 %</text>
+<circle cx="669" cy="350" r="5" class="k-enl"/>
+<text x="680" y="354" class="t t-s t-b">Núcleos lógicos</text>
+<text x="680" y="371" class="t t-s">antes +1 %</text>
+<text x="680" y="386" class="t t-s t-b">después +27 %</text>
+<text x="20" y="446" class="t t-s t-m">Datos: Karl Rupp, «Microprocessor Trend Data», licencia CC BY 4.0.</text>
+<text x="20" y="462" class="t t-s t-m">Las rectas son un ajuste de los puntos de 1985 a 2005 y de 2005 a 2021 (el rendimiento de un hilo empieza en 1988).</text>
+</svg></div><figcaption><b>Cincuenta años de procesadores.</b> Cada punto es un procesador comercial, de 1971 a 2021, en escala logarítmica: cada línea horizontal vale diez veces la anterior. Los transistores (morado, en miles) suben sin pausa. El rendimiento de un solo hilo (azul) y la frecuencia (naranja, en MHz) suben hasta 2005 y después se aplanan; la potencia (rosa, en vatios) sube más despacio. Los núcleos lógicos (verde) casi no existen hasta 2005 y después despegan. Las rectas son un ajuste de los puntos antes y después de 2005, y a la derecha se anota el crecimiento anual de cada una. Datos de Karl Rupp, con licencia CC BY 4.0.</figcaption></figure><div class="prose"><p>El curso de Arquitectura del computador cuenta el porqué en su <a href="https://aaramirez.github.io/arquitectura-del-computador/14-multinucleo-y-energia.html" target="_blank" rel="noopener">capítulo 14</a>, y aquí basta un resumen. Según la <b>escala de Dennard</b> (<i>Dennard scaling</i>, 1974), al achicar un transistor por un factor <span class="math">k</span> y bajarle el voltaje por el mismo factor, conmuta <span class="math">k</span> veces más rápido y gasta <span class="math">1/k^2</span> de la potencia: la potencia por milímetro cuadrado no cambia, y cada generación daba más transistores y más frecuencia con el mismo calor. Hacia 2005 el voltaje dejó de bajar, porque un transistor con el umbral demasiado bajo no se apaga del todo y pierde corriente. Sin bajar el voltaje, la potencia dinámica, <span class="math">P = \alpha\,C\,V^2 f</span>, crece con la frecuencia, y para subir la frecuencia hay que subir el voltaje: en la práctica la potencia crece como el cubo de la frecuencia. Un chip tiene hoy más transistores de los que puede encender a la vez sin pasar su presupuesto de vatios.</p><p>Esa es la <b>pared de potencia</b> (<i>power wall</i>). David Patterson la suma a otras dos para explicar el cambio de rumbo: la <b>pared de la memoria</b> (<i>memory wall</i>), porque la memoria principal mejoró mucho menos que el procesador, y la <b>pared del paralelismo de instrucciones</b> (<i>ILP wall</i>, de <i>Instruction-Level Parallelism</i>), porque encontrar más instrucciones independientes dentro de un solo hilo da rendimientos cada vez menores, como se ve en el <a href="https://aaramirez.github.io/arquitectura-del-computador/10-paralelismo-de-instrucciones.html" target="_blank" rel="noopener">capítulo 10 de Arquitectura</a>. En 2004 Intel canceló los sucesores de su Pentium 4, que apuntaban a frecuencias mayores, y giró hacia los núcleos múltiples. En 2005 el programador Herb Sutter resumió la consecuencia en un artículo cuyo título se hizo famoso: «El almuerzo gratis se acabó» (<i>The Free Lunch Is Over</i>). Hasta entonces, un programa secuencial se aceleraba solo por comprar un procesador nuevo. Desde entonces, el programa tiene que cambiar.</p></div><div class="lab" id="01-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Cincuenta años de procesadores en una gráfica: transistores, frecuencia, potencia y núcleos, y el año en que la frecuencia se aplana</h3></div><p class="hint">Los puntos son los de la figura. Mueve el año de corte y mira cómo cambia la tendencia de cada serie antes y después: con 2005, la frecuencia pasa de crecer cerca del 33 % anual a quedarse plana, mientras los transistores siguen duplicándose cada dos años. Apaga series para mirar una sola, y cambia a la escala lineal con cada serie contra su máximo para ver la forma de cada curva.</p><style>
+[id="01-lab-1"] .p01a-svg{width:100%;height:auto;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+[id="01-lab-1"] .p01a-svg text{font-family:var(--f-display);fill:var(--muted);font-size:11px}
+[id="01-lab-1"] .p01a-svg text.p01a-b{fill:var(--ink);font-weight:700}
+[id="01-lab-1"] .p01a-sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+[id="01-lab-1"] .p01a-ser button[aria-pressed="false"]{opacity:.55}
+[id="01-lab-1"] .p01a-ser button[aria-pressed="true"]{background:var(--card);color:var(--ink);border-color:var(--ink)}
+[id="01-lab-1"] .p01a-cred{font-size:.82rem;color:var(--muted)}
+</style>
+<div class="btns p01a-ser" role="group" aria-label="Series que se dibujan" id="p01a-ser"></div>
+<div class="ctls">
+  <label class="ctl">Año de corte <output id="p01a-c-o">2005</output><input id="p01a-c" type="range" min="1995" max="2015" step="1" value="2005"></label>
+</div>
+<div class="btns" role="group" aria-label="Escala de la gráfica">
+  <button type="button" id="p01a-log" aria-pressed="true">Escala logarítmica común</button>
+  <button type="button" id="p01a-lin" aria-pressed="false">Cada serie contra su máximo (lineal)</button>
+</div>
+<svg class="p01a-svg" id="p01a-svg" viewBox="0 0 640 340" role="img" aria-label="Cinco series de procesadores comerciales de 1971 a 2021: transistores, rendimiento de un hilo, frecuencia, potencia y núcleos, con una línea vertical en el año de corte y dos rectas de tendencia por serie, antes y después de ese año"></svg>
+<div class="readout texto" id="p01a-out" aria-live="polite"></div>
+<p class="p01a-cred">Datos: Karl Rupp, «Microprocessor Trend Data» (<a href="https://github.com/karlrupp/microprocessor-trend-data">github.com/karlrupp/microprocessor-trend-data</a>), licencia <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Cada punto es un procesador comercial; las rectas son un ajuste de los puntos en escala logarítmica, de 1985 al año de corte y del año de corte a 2021. El rendimiento de un hilo (SPECint) empieza en 1988.</p></div></section>
+<section><h2>De un núcleo rápido a muchos núcleos, vectores anchos y aceleradores</h2><div class="prose"><p>Si ya no se puede subir la frecuencia, los transistores de más se gastan de otra manera. Hay tres, y se apilan unas sobre otras en el mismo chip:</p><ul><li><b>Más núcleos</b> (<i>multicore</i>). Un <b>núcleo</b> (<i>core</i>) es un procesador completo con su propia unidad de control y sus unidades de cálculo. Los primeros procesadores con dos núcleos en un solo chip llegaron en 2001 (el POWER4 de IBM) y a los equipos de escritorio en 2005. Con la <b>multihilo simultánea</b> (<i>Simultaneous Multithreading</i>, SMT; Intel la llama <i>Hyper-Threading</i>), cada núcleo presenta dos hilos al sistema operativo, que comparten sus unidades de cálculo: el <a href="https://aaramirez.github.io/arquitectura-del-computador/10-paralelismo-de-instrucciones.html" target="_blank" rel="noopener">capítulo 10 de Arquitectura</a> explica cómo.</li><li><b>Vectores más anchos</b> (<i>wide vectors</i>). Una instrucción <b>SIMD</b> (<i>Single Instruction, Multiple Data</i>, una instrucción, muchos datos) opera sobre un registro que guarda varios números a la vez. Las extensiones <b>SSE</b> (<i>Streaming SIMD Extensions</i>, 1999) trabajan con 128 bits, <b>AVX</b> (<i>Advanced Vector Extensions</i>, 2011) con 256 y <b>AVX-512</b> (2016) con 512; en los procesadores ARM (<i>Advanced RISC Machines</i>, la arquitectura de casi todos los teléfonos), la extensión vectorial <b>NEON</b> trabaja con 128. Un registro de 256 bits guarda 8 números <code>float</code> de 32 bits.</li><li><b>Aceleradores</b> (<i>accelerators</i>). Chips especializados que renuncian a ser generales: el más extendido es la <b>GPU</b> (<i>Graphics Processing Unit</i>, unidad de procesamiento gráfico), con miles de unidades de cálculo sencillas, y le sigue una familia de procesadores de inteligencia artificial. El <a href="https://aaramirez.github.io/arquitectura-del-computador/14-multinucleo-y-energia.html" target="_blank" rel="noopener">capítulo 14 de Arquitectura</a> los ubica dentro del presupuesto de energía; la parte 3 de este curso los programa.</li></ul><p>Las tres cosas multiplican su efecto. El equipo de referencia del curso es un Intel Core i7-6700 (Skylake, 2015): 4 núcleos con SMT (8 hilos), 3,4 GHz de base y AVX2 (<i>AVX version 2</i>, la segunda generación de AVX), con <b>FMA</b> (<i>Fused Multiply-Add</i>, multiplicar y sumar en una sola operación). Cada núcleo tiene 2 unidades FMA de 256 bits. Cada FMA cuenta como 2 operaciones de punto flotante, o <b>FLOP</b> (<i>floating-point operations</i>), y un registro de 256 bits tiene 8 carriles (<i>lanes</i>) de 32 bits:</p><div class="math-display">4 \text{ núcleos} \times 2 \text{ unidades} \times 8 \text{ carriles} \times 2 \text{ FLOP} \times 3{,}4 \text{ GHz} = 435{,}2 \text{ GFLOP/s}</div><p>Los <b>GFLOP/s</b> son miles de millones de operaciones de punto flotante por segundo, aquí en <b>FP32</b> (<i>float</i>, punto flotante de 32 bits). Esa es la cifra pico del chip, el techo que nadie rebasa. Un solo núcleo sin usar los vectores llegaría como mucho a 13,6 GFLOP/s (1 × 2 × 1 × 2 × 3,4). Los vectores multiplican por 8 y los núcleos por 4: el chip puede hacer 32 veces más que un núcleo escalar.</p></div><figure class="fig fig-comparacion" id="01-diagrama-2"><div class="lienzo"><svg viewBox="0 0 860 470" style="min-width:720px" role="img" aria-label="Barras horizontales en escala logarítmica con los GFLOP por segundo del equipo de referencia, un Core i7-6700. El filtro de desenfoque con un hilo rinde 1,05 medido y la multiplicación ijk 1,1 medido. Un núcleo sin SIMD tiene un pico de 13,6. Un núcleo con AVX2 y FMA, 108,8. NumPy con OpenBLAS mide 183. Los cuatro núcleos con AVX2 y FMA tienen un pico de 435,2. El SIMD multiplica por 8 y los cuatro núcleos por 4." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">CUÁNTO TRAE CADA NIVEL DE PARALELISMO EN EL EQUIPO DE REFERENCIA (GFLOP/s EN FP32, ESCALA LOGARÍTMICA)</text>
+<path d="M330 78L330 324" class="ln" style="stroke-width:.6;opacity:.5"/>
+<text x="330" y="340" class="t t-s t-m" text-anchor="middle">1</text>
+<path d="M486.67 78L486.67 324" class="ln" style="stroke-width:.6;opacity:.5"/>
+<text x="486.67" y="340" class="t t-s t-m" text-anchor="middle">10</text>
+<path d="M643.33 78L643.33 324" class="ln" style="stroke-width:.6;opacity:.5"/>
+<text x="643.33" y="340" class="t t-s t-m" text-anchor="middle">100</text>
+<path d="M800 78L800 324" class="ln" style="stroke-width:.6;opacity:.5"/>
+<text x="800" y="340" class="t t-s t-m" text-anchor="middle">1.000</text>
+<text x="318" y="105" class="t t-s" text-anchor="end">El filtro, un hilo</text>
+<rect x="330" y="90" width="3.32" height="24" rx="3" class="c-apl"/>
+<text x="341.32" y="107" class="t t-s t-b">1,05 (medido)</text>
+<text x="318" y="145" class="t t-s" text-anchor="end">Multiplicación ijk, un hilo</text>
+<rect x="330" y="130" width="6.48" height="24" rx="3" class="c-apl"/>
+<text x="344.48" y="147" class="t t-s t-b">1,10 (medido)</text>
+<text x="318" y="185" class="t t-s" text-anchor="end">1 núcleo, sin SIMD</text>
+<rect x="330" y="170" width="177.59" height="24" rx="3" class="c-tra"/>
+<text x="515.59" y="187" class="t t-s t-b">13,6 (pico)</text>
+<text x="318" y="225" class="t t-s" text-anchor="end">1 núcleo, AVX2 y FMA</text>
+<rect x="330" y="210" width="319.07" height="24" rx="3" class="c-tra"/>
+<text x="657.07" y="227" class="t t-s t-b">108,8 (pico)</text>
+<text x="318" y="265" class="t t-s" text-anchor="end">NumPy con OpenBLAS, 8 hilos</text>
+<rect x="330" y="250" width="354.45" height="24" rx="3" class="c-apl"/>
+<text x="692.45" y="267" class="t t-s t-b">183,0 (medido)</text>
+<text x="318" y="305" class="t t-s" text-anchor="end">4 núcleos, AVX2 y FMA</text>
+<rect x="330" y="290" width="413.39" height="24" rx="3" class="c-tra"/>
+<text x="751.39" y="307" class="t t-s t-b">435,2 (pico)</text>
+<text x="20" y="370" class="t t-s">Pico = núcleos × unidades FMA × carriles × 2 FLOP × GHz.   4 × 2 × 8 × 2 × 3,4 = 435,2 GFLOP/s.   Un núcleo escalar: 1 × 2 × 1 × 2 × 3,4 = 13,6.</text>
+<text x="20" y="390" class="t t-s t-b">SIMD: ×8 (ocho carriles de 32 bits en 256 bits)   ·   Núcleos: ×4   ·   Juntos: ×32 sobre un núcleo escalar</text>
+<text x="20" y="410" class="t t-s t-m">El programa de un hilo del curso rinde 1,05 de 435,2: el 0,24 % del pico del chip.</text>
+<rect x="330" y="38" width="14" height="14" rx="2" class="c-tra"/>
+<text x="350" y="50" class="t t-s">pico teórico (cuenta con la hoja de datos)</text>
+<rect x="590" y="38" width="14" height="14" rx="2" class="c-apl"/>
+<text x="610" y="50" class="t t-s">medido en el equipo, mejor de 5</text>
+</svg></div><figcaption><b>Cuánto trae cada nivel de paralelismo en el equipo de referencia.</b> Barras horizontales en escala logarítmica, en GFLOP/s con FP32. Las moradas son picos teóricos: un núcleo sin SIMD (13,6), un núcleo con AVX2 y FMA (108,8) y los 4 núcleos (435,2). Las rosas son mediciones del curso: el filtro con un hilo (1,05), la multiplicación de matrices de libro (1,1) y NumPy (la biblioteca de cálculo numérico de Python) con OpenBLAS (una biblioteca abierta de álgebra lineal, <i>Basic Linear Algebra Subprograms</i>, BLAS) y 8 hilos (183). Debajo, la cuenta del pico. El programa de un hilo del curso usa el 0,24 % del pico del chip.</figcaption></figure><div class="prose"><p>Fíjate en el otro extremo de la figura. Los dos programas del curso, escritos de la manera natural y con un solo hilo, rinden alrededor de 1 GFLOP/s: unas 400 veces menos que el pico. Una biblioteca de multiplicación de matrices bien escrita (NumPy con OpenBLAS) llega a 183 GFLOP/s con el mismo hardware. Esa distancia es lo que recorre el curso. No es un problema de los transistores, que sobran; es un problema de software, y casi siempre de memoria más que de aritmética.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Mira cuántos núcleos y qué vectores tiene tu procesador</h3></div><p>Vas a consultar, sin cambiar nada, cuántos núcleos tiene tu procesador, cuántos hilos presenta al sistema operativo y qué extensiones vectoriales soporta. En Windows, la lista de extensiones la lee un paquete pequeño de Python (<code>py-cpuinfo</code>); necesitas Python 3.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m venv $HOME\cpu</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$HOME\cpu\Scripts\python -m pip install py-cpuinfo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$HOME\cpu\Scripts\python -c "import cpuinfo; print(sorted(f for f in cpuinfo.get_cpu_info()['flags'] if f.startswith(('avx','fma','sse4'))))"</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-c"># En un Mac con Intel:</div><div class="cmd-l"><code>sysctl -n machdep.cpu.brand_string</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>sysctl hw.physicalcpu hw.logicalcpu</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>sysctl -a | grep machdep.cpu.features</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-c"># En un Mac con Apple Silicon:</div><div class="cmd-l"><code>sysctl hw.physicalcpu hw.logicalcpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>sysctl hw.optional.neon</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>lscpu</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>grep -o -w -E 'sse4_2|avx|avx2|fma|avx512f|asimd|sve' /proc/cpuinfo | sort -u</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Anota los núcleos físicos y los lógicos. Si los lógicos son el doble de los físicos, el procesador tiene SMT.</span></li><li><span>Anota las extensiones vectoriales: <code>avx2</code> y <code>fma</code> en Intel y AMD, <code>asimd</code> (que es NEON) en ARM de Linux, <code>hw.optional.neon</code> en Apple Silicon.</span></li><li><span>Calcula tu pico con la fórmula de la sección: núcleos físicos × unidades FMA × carriles × 2 × GHz. Las unidades FMA por núcleo dependen del modelo (el equipo de referencia tiene 2).</span></li></ol><p><b>Qué observar:</b> en el equipo de referencia, un Core i7-6700, salen 4 núcleos físicos y 8 lógicos, y las extensiones <code>avx</code>, <code>avx2</code>, <code>fma</code>, <code>sse4_1</code> y <code>sse4_2</code>, sin <code>avx512f</code>: con 8 carriles de 32 bits el pico es 435,2 GFLOP/s. En un Mac con Apple Silicon verás núcleos de dos tipos (<code>perflevel0</code> son los de alto rendimiento, <code>perflevel1</code> los de bajo consumo) y NEON en lugar de AVX. El número exacto de tu equipo depende del modelo, pero casi con seguridad tiene más de un núcleo, vectores y, quizás, una GPU: tu computador ya es una máquina paralela.</p></div></section>
+<section><h2>Concurrencia frente a paralelismo</h2><div class="prose"><p>Las dos palabras se confunden y no significan lo mismo. La <b>concurrencia</b> (<i>concurrency</i>) es una propiedad de la estructura de un programa: tiene varias tareas en curso al mismo tiempo, que pueden avanzar de manera intercalada. El <b>paralelismo</b> (<i>parallelism</i>) es una propiedad de la ejecución: varias cosas ocurren en el mismo instante, en unidades de cálculo distintas. Rob Pike lo resumió en una charla de 2012: la concurrencia es lidiar con muchas cosas a la vez; el paralelismo es hacer muchas cosas a la vez.</p></div><div class="analogia"><b>Imagínalo así</b><p>Una persona que cocina una sopa y una ensalada. Pone la sopa a hervir y, mientras hierve, corta la ensalada: dos tareas en curso y una sola persona, así que hay concurrencia sin paralelismo. Si llegan dos cocineros y cada uno prepara un plato, hay paralelismo. Y la espera de la sopa se puede aprovechar con uno o con dos cocineros: aprovechar las esperas es concurrencia; acortar el tiempo total con más manos es paralelismo.</p></div><figure class="fig fig-esquema" id="01-diagrama-3"><div class="lienzo"><svg viewBox="0 0 860 400" style="min-width:700px" role="img" aria-label="Tres líneas de tiempo. Arriba, concurrencia sin paralelismo: un núcleo alterna dos tareas, A y B, a ráfagas. En el medio, paralelismo: dos núcleos ejecutan A y B en el mismo instante. Abajo, concurrencia que esconde una espera: mientras A espera una respuesta del disco, el único núcleo ejecuta B." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a01d3-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">DOS TAREAS, TRES FORMAS DE EJECUTARLAS</text>
+<text x="20" y="56" class="t t-b">A. Concurrencia sin paralelismo</text>
+<text x="140" y="86" class="t t-s" text-anchor="end">un núcleo</text>
+<path d="M150 94L570 94" class="ln" style="stroke-width:.6"/>
+<rect x="150" y="68" width="67.2" height="24" rx="3" class="c-tra"/>
+<text x="183.6" y="85" class="t t-s t-b" text-anchor="middle">A</text>
+<rect x="217.2" y="68" width="71.4" height="24" rx="3" class="c-red"/>
+<text x="252.9" y="85" class="t t-s t-b" text-anchor="middle">B</text>
+<rect x="288.6" y="68" width="71.4" height="24" rx="3" class="c-tra"/>
+<text x="324.3" y="85" class="t t-s t-b" text-anchor="middle">A</text>
+<rect x="360" y="68" width="67.2" height="24" rx="3" class="c-red"/>
+<text x="393.6" y="85" class="t t-s t-b" text-anchor="middle">B</text>
+<rect x="427.2" y="68" width="71.4" height="24" rx="3" class="c-tra"/>
+<text x="462.9" y="85" class="t t-s t-b" text-anchor="middle">A</text>
+<rect x="498.6" y="68" width="71.4" height="24" rx="3" class="c-red"/>
+<text x="534.3" y="85" class="t t-s t-b" text-anchor="middle">B</text>
+<text x="590" y="84" class="t t-s">Las dos tareas avanzan, pero nunca a la vez.</text>
+<text x="590" y="100" class="t t-s">El sistema operativo las alterna.</text>
+<text x="20" y="146" class="t t-b">B. Paralelismo</text>
+<text x="140" y="176" class="t t-s" text-anchor="end">núcleo 0</text>
+<path d="M150 184L570 184" class="ln" style="stroke-width:.6"/>
+<rect x="150" y="158" width="420" height="24" rx="3" class="c-tra"/>
+<text x="360" y="175" class="t t-s t-b" text-anchor="middle">A</text>
+<text x="140" y="210" class="t t-s" text-anchor="end">núcleo 1</text>
+<path d="M150 218L570 218" class="ln" style="stroke-width:.6"/>
+<rect x="150" y="192" width="420" height="24" rx="3" class="c-red"/>
+<text x="360" y="209" class="t t-s t-b" text-anchor="middle">B</text>
+<text x="590" y="174" class="t t-s">Dos tareas en el mismo instante,</text>
+<text x="590" y="190" class="t t-s">en dos unidades de cómputo.</text>
+<text x="590" y="206" class="t t-s t-b">Termina en la mitad del tiempo.</text>
+<text x="20" y="262" class="t t-b">C. Concurrencia que esconde una espera</text>
+<text x="140" y="292" class="t t-s" text-anchor="end">un núcleo</text>
+<path d="M150 300L570 300" class="ln" style="stroke-width:.6"/>
+<rect x="150" y="274" width="50.4" height="24" rx="3" class="c-tra"/>
+<text x="175.2" y="291" class="t t-s t-b" text-anchor="middle">A</text>
+<rect x="200.4" y="274" width="252" height="24" rx="3" class="c-red"/>
+<text x="326.4" y="291" class="t t-s t-b" text-anchor="middle">B</text>
+<rect x="452.4" y="274" width="58.8" height="24" rx="3" class="c-tra"/>
+<text x="481.8" y="291" class="t t-s t-b" text-anchor="middle">A</text>
+<text x="140" y="326" class="t t-s" text-anchor="end">disco</text>
+<path d="M150 334L570 334" class="ln" style="stroke-width:.6"/>
+<rect x="200.4" y="308" width="252" height="24" rx="3" class="c-fis" style="stroke-dasharray:4 3"/>
+<text x="326.4" y="325" class="t t-s t-b" text-anchor="middle">A espera la lectura</text>
+<text x="590" y="290" class="t t-s">A pide un dato al disco y espera.</text>
+<text x="590" y="306" class="t t-s">El núcleo hace B en el hueco:</text>
+<text x="590" y="322" class="t t-s t-b">no hay dos cálculos a la vez.</text>
+<path d="M150 360L580 360" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d3-red)"/>
+<text x="590" y="364" class="t t-s t-m">tiempo</text>
+<text x="20" y="384" class="t t-s t-m">Concurrencia es estructura: varias tareas en curso. Paralelismo es ejecución: varias cosas ocurren en el mismo instante.</text>
+</svg></div><figcaption><b>Dos tareas, tres formas de ejecutarlas.</b> Tres líneas de tiempo. A: concurrencia sin paralelismo, un núcleo alterna las tareas A y B a ráfagas, y ambas avanzan pero nunca a la vez. B: paralelismo, dos núcleos ejecutan A y B en el mismo instante y todo termina en la mitad del tiempo. C: concurrencia que esconde una espera, mientras A espera la respuesta del disco el único núcleo ejecuta B en el hueco.</figcaption></figure><div class="prose"><p>Un sistema operativo con un solo núcleo ya es concurrente: alterna decenas de procesos en rodajas de milisegundos (el <a href="https://aaramirez.github.io/sistemas-operativos/05-planificacion.html" target="_blank" rel="noopener">capítulo 5 de Sistemas operativos</a> cuenta cómo). Un servidor web que atiende mil conexiones con un solo hilo, que atiende a la que esté lista, es concurrente y no es paralelo. Y la relación también va al revés: un solo hilo secuencial que usa instrucciones AVX2 hace paralelismo, 8 sumas por instrucción, sin tener ninguna tarea concurrente.</p><p>Para ir más rápido en un cálculo hace falta paralelismo: la concurrencia sola no acorta nada, porque el trabajo total lo hace la misma unidad de cálculo. La concurrencia sí es lo que permite que haya paralelismo, y trae sus problemas: dos hilos que escriben la misma variable sin cuidado producen resultados que cambian de una ejecución a otra, las <b>carreras de datos</b> (<i>data races</i>). Qué es un hilo está en el <a href="https://aaramirez.github.io/sistemas-operativos/04-hilos.html" target="_blank" rel="noopener">capítulo 4 de Sistemas operativos</a>, y los cerrojos y las carreras, en el <a href="https://aaramirez.github.io/sistemas-operativos/06-sincronizacion.html" target="_blank" rel="noopener">capítulo 6</a>. El curso apunta a programas que escalan, y por eso prefiere formas de paralelismo en las que las carreras no aparecen: cada hilo escribe en su propio trozo de la salida.</p></div></section>
+<section><h2>La taxonomía de Flynn: SISD, SIMD, MISD y MIMD</h2><div class="prose"><p>En 1966, Michael Flynn clasificó las máquinas por cuántos flujos de instrucciones y de datos procesan a la vez. La <b>taxonomía de Flynn</b> (<i>Flynn's taxonomy</i>) es una tabla de dos por dos, y sigue siendo la clasificación más usada.</p><ul><li><b>SISD</b> (<i>Single Instruction, Single Data</i>): una instrucción sobre un dato. Es el procesador secuencial clásico, o un hilo compilado sin vectores.</li><li><b>SIMD</b> (<i>Single Instruction, Multiple Data</i>): una instrucción sobre muchos datos. Las instrucciones AVX2 de un núcleo son SIMD. En la GPU, un grupo de 32 hilos ejecuta una instrucción a la vez sobre 32 datos, un modelo que NVIDIA llama <b>SIMT</b> (<i>Single Instruction, Multiple Threads</i>, una instrucción, muchos hilos; el capítulo 8 lo detalla).</li><li><b>MISD</b> (<i>Multiple Instruction, Single Data</i>): varias instrucciones sobre el mismo dato. Casi no existe como diseño; se cita como ejemplo el cálculo redundante de sistemas críticos, en que varias unidades procesan la misma entrada y votan el resultado.</li><li><b>MIMD</b> (<i>Multiple Instruction, Multiple Data</i>): cada unidad con su propio programa y sus propios datos. Los 4 núcleos del chip con hilos distintos, o un clúster de máquinas, son MIMD.</li></ul></div><figure class="fig fig-esquema" id="01-diagrama-4"><div class="lienzo"><svg viewBox="0 0 860 420" style="min-width:700px" role="img" aria-label="Tabla de dos por dos de la taxonomía de Flynn. Filas: un flujo de instrucciones o varios. Columnas: un flujo de datos o varios. SISD: un núcleo escalar ejecuta una instrucción sobre un dato. SIMD: una instrucción vectorial AVX2 suma 8 números a la vez, y un warp de la GPU aplica una instrucción a 32 hilos. MISD: casi no existe en la práctica; las réplicas redundantes que votan se citan como ejemplo. MIMD: varios núcleos o varias máquinas ejecutan programas distintos sobre datos distintos." xmlns="http://www.w3.org/2000/svg">
+
+<text x="20" y="24" class="t t-xs t-b t-m">LA TAXONOMÍA DE FLYNN (1966): CUÁNTOS FLUJOS DE INSTRUCCIONES Y DE DATOS</text>
+<text x="360" y="62" class="t t-b" text-anchor="middle">un flujo de datos</text>
+<text x="690" y="62" class="t t-b" text-anchor="middle">varios flujos de datos</text>
+<text x="182" y="150" class="t t-b" text-anchor="end">un flujo de</text>
+<text x="182" y="166" class="t t-b" text-anchor="end">instrucciones</text>
+<text x="182" y="310" class="t t-b" text-anchor="end">varios flujos de</text>
+<text x="182" y="326" class="t t-b" text-anchor="end">instrucciones</text>
+<rect x="200" y="80" width="320" height="150" rx="10" class="c-tra"/>
+<text x="216" y="108" class="t t-b" style="font-size:20px">SISD</text>
+<text x="216" y="136" class="t t-s">Un núcleo escalar:</text>
+<text x="216" y="153" class="t t-s">una instrucción, un dato.</text>
+<text x="216" y="170" class="t t-s">El programa de un hilo</text>
+<text x="216" y="187" class="t t-s">compilado sin vectores.</text>
+<rect x="422" y="96" width="34" height="14" rx="3" class="caja"/>
+<rect x="476" y="96" width="34" height="14" rx="3" class="caja"/>
+<path d="M456 103L476 103" class="ln"/>
+<text x="439" y="126" class="t t-xs t-m" text-anchor="middle">instr.</text>
+<text x="493" y="126" class="t t-xs t-m" text-anchor="middle">dato</text>
+<rect x="530" y="80" width="320" height="150" rx="10" class="c-red"/>
+<text x="546" y="108" class="t t-b" style="font-size:20px">SIMD</text>
+<text x="546" y="136" class="t t-s">Una instrucción, muchos datos:</text>
+<text x="546" y="153" class="t t-s">AVX2 suma 8 números a la vez;</text>
+<text x="546" y="170" class="t t-s">un warp de la GPU manda</text>
+<text x="546" y="187" class="t t-s">una instrucción a 32 hilos.</text>
+<rect x="752" y="96" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="96" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 103L806 103" class="ln"/>
+<rect x="752" y="116" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="116" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 123L806 123" class="ln"/>
+<rect x="752" y="136" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="136" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 143L806 143" class="ln"/>
+<text x="769" y="166" class="t t-xs t-m" text-anchor="middle">instr.</text>
+<text x="823" y="166" class="t t-xs t-m" text-anchor="middle">dato</text>
+<rect x="200" y="240" width="320" height="150" rx="10" class="c-fis"/>
+<text x="216" y="268" class="t t-b" style="font-size:20px">MISD</text>
+<text x="216" y="296" class="t t-s">Casi no existe: varias</text>
+<text x="216" y="313" class="t t-s">instrucciones sobre el mismo</text>
+<text x="216" y="330" class="t t-s">dato. Se cita el cálculo</text>
+<text x="216" y="347" class="t t-s">redundante que vota.</text>
+<rect x="422" y="256" width="34" height="14" rx="3" class="caja"/>
+<rect x="476" y="256" width="34" height="14" rx="3" class="caja"/>
+<path d="M456 263L476 263" class="ln"/>
+<rect x="422" y="276" width="34" height="14" rx="3" class="caja"/>
+<rect x="476" y="276" width="34" height="14" rx="3" class="caja"/>
+<path d="M456 283L476 283" class="ln"/>
+<rect x="422" y="296" width="34" height="14" rx="3" class="caja"/>
+<rect x="476" y="296" width="34" height="14" rx="3" class="caja"/>
+<path d="M456 303L476 303" class="ln"/>
+<text x="439" y="326" class="t t-xs t-m" text-anchor="middle">instr.</text>
+<text x="493" y="326" class="t t-xs t-m" text-anchor="middle">dato</text>
+<rect x="530" y="240" width="320" height="150" rx="10" class="c-enl"/>
+<text x="546" y="268" class="t t-b" style="font-size:20px">MIMD</text>
+<text x="546" y="296" class="t t-s">Cada núcleo con su programa</text>
+<text x="546" y="313" class="t t-s">y sus datos: los 4 núcleos</text>
+<text x="546" y="330" class="t t-s">del chip con hilos distintos,</text>
+<text x="546" y="347" class="t t-s">un clúster con MPI.</text>
+<rect x="752" y="256" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="256" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 263L806 263" class="ln"/>
+<rect x="752" y="276" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="276" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 283L806 283" class="ln"/>
+<rect x="752" y="296" width="34" height="14" rx="3" class="caja"/>
+<rect x="806" y="296" width="34" height="14" rx="3" class="caja"/>
+<path d="M786 303L806 303" class="ln"/>
+<text x="769" y="326" class="t t-xs t-m" text-anchor="middle">instr.</text>
+<text x="823" y="326" class="t t-xs t-m" text-anchor="middle">dato</text>
+<text x="20" y="406" class="t t-s t-m">El curso usa sobre todo SIMD (capítulos 6 y 8) y MIMD (capítulos 5, 7 y 11).</text>
+</svg></div><figcaption><b>La taxonomía de Flynn.</b> Una tabla de dos por dos. Las filas son los flujos de instrucciones (uno o varios) y las columnas, los flujos de datos (uno o varios). SISD, arriba a la izquierda, es un núcleo escalar. SIMD, arriba a la derecha, es una instrucción AVX2 que suma 8 números o un grupo de 32 hilos de una GPU. MISD, abajo a la izquierda, casi no existe. MIMD, abajo a la derecha, son varios núcleos o varias máquinas. Cada celda trae un dibujo de sus flujos.</figcaption></figure><div class="prose"><p>La mayoría de los programas paralelos usa un estilo dentro de MIMD llamado <b>SPMD</b> (<i>Single Program, Multiple Data</i>): todos los hilos o procesos ejecutan el mismo programa, cada uno sobre su parte de los datos, y cada uno toma sus propios caminos. OpenMP (<i>Open Multi-Processing</i>, extensión de C para repartir un bucle entre hilos) y <b>MPI</b> (<i>Message Passing Interface</i>) funcionan así. La taxonomía es una brújula y no una clasificación exacta: una GPU es SIMD por dentro y MIMD por fuera, y un núcleo moderno hace SIMD, ejecución fuera de orden y SMT al mismo tiempo. Pero ordena el curso. La parte 2 cubre los dos niveles que comparten memoria en un chip: SIMD (capítulo 6) y MIMD con hilos y OpenMP (capítulo 5). La parte 3, la GPU. La parte 4, el MIMD de memoria distribuida con MPI.</p></div></section>
+<section><h2>Paralelismo de datos y de tareas</h2><div class="prose"><p>Hay dos maneras de repartir el trabajo, y conviene reconocerlas porque escalan distinto.</p><p>En el <b>paralelismo de datos</b> (<i>data parallelism</i>), el mismo código se aplica a partes distintas de los datos. El filtro de desenfoque es el ejemplo perfecto: la foto de 1.080 filas se parte en 4 franjas de 270, y cada hilo ejecuta la misma función sobre su franja. Con más procesadores se pueden hacer franjas más finas: con 8 hilos, 135 filas cada uno; con 1.080 hilos, una fila cada uno. El paralelismo disponible crece con el tamaño del problema. Por eso casi todo el cálculo numérico, desde las matrices hasta las redes neuronales, se reparte por datos.</p><p>En el <b>paralelismo de tareas</b> (<i>task parallelism</i>), el código es distinto en cada unidad, y cada una hace una parte diferente del trabajo. Un ejemplo es la línea de montaje con tres etapas: leer la foto siguiente, desenfocar la actual y guardar la anterior, a la vez. Su límite es el número de etapas: con 3 etapas, un cuarto procesador no ayuda, y el tiempo lo manda la más lenta. Sirve para entrada y salida, para cadenas de etapas y para problemas con partes muy distintas.</p></div><figure class="fig fig-esquema" id="01-diagrama-5"><div class="lienzo"><svg viewBox="0 0 860 430" style="min-width:720px" role="img" aria-label="Dos maneras de repartir el trabajo. A la izquierda, paralelismo de datos: la foto de 1920 por 1080 píxeles se parte en 4 franjas de 270 filas y cuatro hilos ejecutan el mismo código desenfocar, cada uno sobre su franja. A la derecha, paralelismo de tareas: tres etapas distintas, leer, desenfocar y guardar, trabajan a la vez sobre fotos distintas, como una línea de montaje." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a01d5-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-enl)"/></marker><marker id="a01d5-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-fis)"/></marker><marker id="a01d5-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker><marker id="a01d5-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-tra)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">PARALELISMO DE DATOS FRENTE A PARALELISMO DE TAREAS</text>
+<text x="20" y="54" class="t t-b">De datos: el mismo código, datos distintos</text>
+<rect x="30" y="74" width="200" height="28" rx="0" class="c-tra"/>
+<text x="130" y="94" class="t t-s t-b" text-anchor="middle">filas 0 a 269</text>
+<rect x="30" y="102" width="200" height="28" rx="0" class="c-red"/>
+<text x="130" y="122" class="t t-s t-b" text-anchor="middle">filas 270 a 539</text>
+<rect x="30" y="130" width="200" height="28" rx="0" class="c-enl"/>
+<text x="130" y="150" class="t t-s t-b" text-anchor="middle">filas 540 a 809</text>
+<rect x="30" y="158" width="200" height="28" rx="0" class="c-fis"/>
+<text x="130" y="178" class="t t-s t-b" text-anchor="middle">filas 810 a 1079</text>
+<text x="130" y="204" class="t t-s t-m" text-anchor="middle">la foto: 1.920 × 1.080 píxeles</text>
+<path d="M238 88L300 90" class="ln s-tra" style="stroke-width:1.6" marker-end="url(#a01d5-tra)"/>
+<rect x="300" y="76" width="120" height="24" rx="5" class="c-tra"/>
+<text x="360" y="92" class="t t-s t-b" text-anchor="middle">hilo 0: desenfocar</text>
+<path d="M238 116L300 118" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d5-red)"/>
+<rect x="300" y="104" width="120" height="24" rx="5" class="c-red"/>
+<text x="360" y="120" class="t t-s t-b" text-anchor="middle">hilo 1: desenfocar</text>
+<path d="M238 144L300 146" class="ln s-enl" style="stroke-width:1.6" marker-end="url(#a01d5-enl)"/>
+<rect x="300" y="132" width="120" height="24" rx="5" class="c-enl"/>
+<text x="360" y="148" class="t t-s t-b" text-anchor="middle">hilo 2: desenfocar</text>
+<path d="M238 172L300 174" class="ln s-fis" style="stroke-width:1.6" marker-end="url(#a01d5-fis)"/>
+<rect x="300" y="160" width="120" height="24" rx="5" class="c-fis"/>
+<text x="360" y="176" class="t t-s t-b" text-anchor="middle">hilo 3: desenfocar</text>
+<text x="30" y="232" class="t t-s">Cada hilo corre la misma función sobre su franja.</text>
+<text x="30" y="248" class="t t-s">Escala con el tamaño del problema: más filas,</text>
+<text x="30" y="264" class="t t-s">más hilos útiles. Es el paralelismo de este curso.</text>
+<path d="M445 40L445 330" class="ln ln-d"/>
+<text x="470" y="54" class="t t-b">De tareas: código distinto a la vez</text>
+<text x="630" y="74" class="t t-s t-m" text-anchor="middle">tiempo →</text>
+<text x="527" y="102" class="t t-s t-b" text-anchor="end">leer</text>
+<rect x="535" y="82" width="34" height="28" rx="4" class="c-tra"/>
+<text x="552" y="102" class="t t-s" text-anchor="middle">f1</text>
+<rect x="573" y="82" width="34" height="28" rx="4" class="c-tra"/>
+<text x="590" y="102" class="t t-s" text-anchor="middle">f2</text>
+<rect x="611" y="82" width="34" height="28" rx="4" class="c-tra"/>
+<text x="628" y="102" class="t t-s" text-anchor="middle">f3</text>
+<rect x="649" y="82" width="34" height="28" rx="4" class="c-tra"/>
+<text x="666" y="102" class="t t-s" text-anchor="middle">f4</text>
+<text x="527" y="136" class="t t-s t-b" text-anchor="end">desenfocar</text>
+<rect x="573" y="116" width="34" height="28" rx="4" class="c-red"/>
+<text x="590" y="136" class="t t-s" text-anchor="middle">f1</text>
+<rect x="611" y="116" width="34" height="28" rx="4" class="c-red"/>
+<text x="628" y="136" class="t t-s" text-anchor="middle">f2</text>
+<rect x="649" y="116" width="34" height="28" rx="4" class="c-red"/>
+<text x="666" y="136" class="t t-s" text-anchor="middle">f3</text>
+<rect x="687" y="116" width="34" height="28" rx="4" class="c-red"/>
+<text x="704" y="136" class="t t-s" text-anchor="middle">f4</text>
+<text x="527" y="170" class="t t-s t-b" text-anchor="end">guardar</text>
+<rect x="611" y="150" width="34" height="28" rx="4" class="c-enl"/>
+<text x="628" y="170" class="t t-s" text-anchor="middle">f1</text>
+<rect x="649" y="150" width="34" height="28" rx="4" class="c-enl"/>
+<text x="666" y="170" class="t t-s" text-anchor="middle">f2</text>
+<rect x="687" y="150" width="34" height="28" rx="4" class="c-enl"/>
+<text x="704" y="170" class="t t-s" text-anchor="middle">f3</text>
+<rect x="725" y="150" width="34" height="28" rx="4" class="c-enl"/>
+<text x="742" y="170" class="t t-s" text-anchor="middle">f4</text>
+<text x="470" y="232" class="t t-s">Tres etapas distintas trabajan a la vez,</text>
+<text x="470" y="248" class="t t-s">cada una sobre una foto diferente (f1 a f4).</text>
+<text x="470" y="264" class="t t-s">Su límite es el número de etapas, no el tamaño.</text>
+<rect x="20" y="300" width="820" height="100" rx="8" class="caja"/>
+<text x="40" y="326" class="t t-b">En números, con la foto del curso:</text>
+<text x="40" y="348" class="t t-s">Datos: 4 hilos × 270 filas; con 8 hilos, 135 filas cada uno; con 1.080 hilos, una fila cada uno. Hay paralelismo de sobra.</text>
+<text x="40" y="365" class="t t-s">Tareas: solo 3 etapas, así que más de 3 procesadores no ayudan, y el tiempo lo manda la etapa más lenta (desenfocar).</text>
+<text x="40" y="382" class="t t-s">Casi todo el cálculo numérico se reparte por datos; las tareas sirven para entrada y salida y para cadenas de etapas.</text>
+</svg></div><figcaption><b>Paralelismo de datos frente a paralelismo de tareas.</b> A la izquierda, la foto de 1.920 × 1.080 píxeles se parte en 4 franjas de 270 filas y cuatro hilos ejecutan el mismo código, desenfocar, cada uno sobre su franja. A la derecha, tres etapas distintas, leer, desenfocar y guardar, trabajan a la vez sobre fotos distintas, f1 a f4, como una línea de montaje. Debajo, qué escala con qué.</figcaption></figure><div class="prose"><p>Hay también paralelismos en otros niveles, que se acumulan: el <b>paralelismo a nivel de bit</b> (los 32 bits de una suma se calculan a la vez), el de instrucciones (el procesador ejecuta varias instrucciones independientes por ciclo), el de datos con SIMD dentro de un núcleo y el de datos y de tareas entre núcleos y entre máquinas. La <b>granularidad</b> (<i>granularity</i>) mide cuánto trabajo hay en cada pieza que se reparte: una fila de píxeles es de grano medio; un solo píxel, de grano muy fino. El capítulo 2 muestra por qué un grano demasiado fino cuesta más de lo que ahorra.</p></div></section>
+<section><h2>Los dos programas del curso: el filtro de desenfoque y la multiplicación de matrices, en su versión de un hilo</h2><div class="prose"><p>Dos programas recorren todo el curso. Empiezan aquí, en un solo hilo y escritos como lo haría cualquiera, y los capítulos siguientes los aceleran con localidad, con hilos, con SIMD, en la GPU y en varias máquinas. Cada vez se mide el tiempo y se lo ubica contra el techo teórico.</p><p><b>El filtro.</b> Un filtro de caja (<i>box blur</i>) de radio <span class="math">r</span>: cada píxel de salida es el promedio de los <span class="math">(2r+1)^2</span> píxeles vecinos de la entrada. Se aplica a <b>la foto del curso</b>, una imagen gris sintética de 1.920 × 1.080 píxeles, con un <code>float</code> (4 bytes) por píxel: 2.073.600 píxeles y 7,91 MiB. No hay archivo de foto: el programa la genera, un tablero de casillas de 64 píxeles más un degradado horizontal, y los laboratorios la dibujan igual. En los bordes se repite el píxel del borde. El radio por omisión es 4, una ventana de 9 × 9 = 81 píxeles. Se cuentan <span class="math">(2r+1)^2</span> FLOP por píxel, las sumas más la multiplicación por la escala, y con <span class="math">r = 4</span> son 167,96 MFLOP (millones de FLOP) por foto.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* La foto del curso: un patrón determinista (tablero de 64 px y un degradado). */</span>
+<span class="ln">static void foto_sintetica(float *img, int ancho, int alto) {</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float tablero = (((x / 64) + (y / 64)) % 2) ? 1.0f : 0.0f;</span>
+<span class="ln">            img[y * ancho + x] = 0.7f * tablero + 0.3f * (float)x / ancho;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span>
+<span class="ln"></span>
+<span class="ln">static int limitar(int v, int lo, int hi) { return v &lt; lo ? lo : (v &gt; hi ? hi : v); }</span>
+<span class="ln"></span>
+<span class="ln">void desenfocar(const float *ent, float *sal, int ancho, int alto, int r) {</span>
+<span class="ln">    float escala = 1.0f / ((2 * r + 1) * (2 * r + 1));</span>
+<span class="ln">    #pragma omp parallel for</span>
+<span class="ln">    for (int y = 0; y &lt; alto; y++)</span>
+<span class="ln">        for (int x = 0; x &lt; ancho; x++) {</span>
+<span class="ln">            float suma = 0.0f;</span>
+<span class="ln">            for (int dy = -r; dy &lt;= r; dy++) {</span>
+<span class="ln">                int yy = limitar(y + dy, 0, alto - 1);</span>
+<span class="ln">                for (int dx = -r; dx &lt;= r; dx++) {</span>
+<span class="ln">                    int xx = limitar(x + dx, 0, ancho - 1);</span>
+<span class="ln">                    suma += ent[yy * ancho + xx];</span>
+<span class="ln">                }</span>
+<span class="ln">            }</span>
+<span class="ln">            sal[y * ancho + x] = suma * escala;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 27 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La línea <code>#pragma omp parallel for</code> es una instrucción para el compilador (OpenMP, capítulo 5): si se compila sin <code>-fopenmp</code>, se ignora, y el programa corre en un solo hilo. En esa forma, con Clang 20 (un compilador de C de código abierto) y <code>-O2</code> en el equipo de referencia, el filtro tarda 19,3 ms con <span class="math">r = 1</span>, <b>160 ms con <span class="math">r = 4</span></b> (1,05 GFLOP/s) y 642 ms con <span class="math">r = 8</span>. Cada vez que el radio crece, el tiempo sigue a la ventana: <span class="math">(2r+1)^2</span> es 9, 81 y 289, y el tiempo, 19, 160 y 642 ms, casi en la misma proporción. Cada píxel se lee 81 veces, pero el <i>roofline</i> del capítulo 3 (el modelo del «techo de una casa», que dibuja el límite de cómputo y el de memoria) dice que con los 4 núcleos y la memoria sin desperdicio la foto podría tardar 0,49 ms: el programa de un hilo está a unas 300 veces de su techo. Una parte de esa distancia es que el compilador no vectoriza el bucle: sin <code>-ffast-math</code> no puede reordenar la suma de <code>float</code> en <code>suma</code>, y el índice que sale de <code>limitar</code> no avanza de uno en uno; es materia del capítulo 6.</p><p><b>La multiplicación de matrices.</b> <span class="math">C = A \cdot B</span> con matrices cuadradas de <span class="math">n \times n</span> <code>float</code> guardadas por filas: el elemento <span class="math">A_{ik}</span> está en <code>A[i*n + k]</code>. El tamaño por omisión es <span class="math">n = 1.024</span>: la operación hace <span class="math">2n^3 = 2.147.483.648</span> FLOP (2,15 GFLOP) y las tres matrices ocupan 12 MiB. Es la operación que más se calcula en el mundo, porque es el corazón de la inteligencia artificial (capítulo 10).</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">/* Versión de libro: el bucle interno recorre B por columnas (saltos de n floats). */</span>
+<span class="ln">void matmul_ijk(int n, const float *A, const float *B, float *C) {</span>
+<span class="ln">    for (int i = 0; i &lt; n; i++)</span>
+<span class="ln">        for (int j = 0; j &lt; n; j++) {</span>
+<span class="ln">            float suma = 0.0f;</span>
+<span class="ln">            for (int k = 0; k &lt; n; k++)</span>
+<span class="ln">                suma += A[i * n + k] * B[k * n + j];</span>
+<span class="ln">            C[i * n + j] = suma;</span>
+<span class="ln">        }</span>
+<span class="ln">}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Es la versión que sale de la definición: cada elemento de <span class="math">C</span> es el producto de una fila de <span class="math">A</span> por una columna de <span class="math">B</span> (la del álgebra lineal). Con <span class="math">n = 1.024</span> tarda <b>1,93 s</b> (1,1 GFLOP/s, el 0,3 % del pico del chip). El bucle interno recorre <code>B[k*n + j]</code>, y al subir <span class="math">k</span> salta <span class="math">n \times 4 = 4.096</span> bytes: cada lectura trae a la caché una línea de 64 bytes para usar 4. En el capítulo 3 se verá que cambiar el orden de dos bucles, sin tocar la aritmética, la hace unas 20 veces más rápida, y NumPy llega a 183 GFLOP/s: unas 165 veces la versión de libro.</p></div><figure class="fig fig-esquema" id="01-diagrama-6"><div class="lienzo"><svg viewBox="0 0 860 430" style="min-width:720px" role="img" aria-label="Los dos programas del curso. A la izquierda, el filtro de desenfoque: la foto de 1920 por 1080 píxeles, una ventana de 9 por 9 píxeles (radio 4) alrededor de un píxel, 81 sumas por píxel y 167,96 millones de operaciones en total. A la derecha, la multiplicación de matrices C igual A por B con n igual 1024: la fila i de A y la columna j de B dan el elemento C[i][j]; la versión ijk recorre B con saltos de 4.096 bytes, mientras que A se recorre de 4 en 4 bytes. Son 2.147.483.648 operaciones." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a01d6-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-apl)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">LOS DOS PROGRAMAS DEL CURSO</text>
+<text x="20" y="54" class="t t-b t-mono">El filtro: desenfocar(ent, sal, ancho, alto, r)</text>
+<rect x="30" y="74" width="190" height="107" rx="2" class="caja"/>
+<rect x="30" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="30" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="36.33" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="42.67" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="49" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="55.33" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="61.67" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="68" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="74.33" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="80.67" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="87" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="93.33" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="99.67" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="106" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="112.33" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="118.67" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="125" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="131.33" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="137.67" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="144" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="150.33" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="156.67" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="163" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="169.33" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="175.67" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="182" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="188.33" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="194.67" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="201" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="80.29" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="92.88" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="105.47" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="118.06" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="130.65" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="143.24" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="155.82" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="207.33" y="168.41" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="74" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="86.59" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="99.18" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="111.76" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="124.35" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="136.94" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="149.53" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="162.12" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="213.67" y="174.71" width="6.33" height="6.29" class="c-red" style="opacity:.25;stroke:none"/>
+<rect x="126" y="118" width="12" height="12" rx="1" class="c-apl" style="fill:none;stroke-width:2"/>
+<text x="125" y="197" class="t t-s t-m" text-anchor="middle">1.920 × 1.080 píxeles, float</text>
+<path d="M138 124L262 110" class="ln s-apl" style="stroke-width:1.4" stroke-dasharray="4 4" marker-end="url(#a01d6-apl)"/>
+<rect x="266" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="266" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="282" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="298" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="314" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="130" width="16" height="16" rx="0" class="c-apl"/>
+<rect x="330" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="330" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="346" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="362" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="378" y="194" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="66" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="82" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="98" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="114" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="130" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="146" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="162" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="178" width="16" height="16" rx="0" class="caja"/>
+<rect x="394" y="194" width="16" height="16" rx="0" class="caja"/>
+<text x="338" y="226" class="t t-s t-b" text-anchor="middle">ventana de 9 × 9 = 81 píxeles</text>
+<text x="338" y="242" class="t t-s t-m" text-anchor="middle">(r = 4); la media va al centro</text>
+<text x="30" y="268" class="t t-s">2.073.600 píxeles × 81 = 167,96 MFLOP</text>
+<text x="30" y="285" class="t t-s">lee ent y escribe sal: 8 B por píxel</text>
+<text x="30" y="302" class="t t-s">un hilo, -O2: 160 ms (1,05 GFLOP/s)</text>
+<path d="M430 40L430 330" class="ln ln-d"/>
+<text x="450" y="54" class="t t-b t-mono">La multiplicación: C = A · B, n = 1024</text>
+<rect x="456" y="82" width="90" height="90" rx="2" class="caja"/>
+<text x="501" y="76" class="t t-b" text-anchor="middle">A</text>
+<rect x="576" y="82" width="90" height="90" rx="2" class="caja"/>
+<text x="621" y="76" class="t t-b" text-anchor="middle">B</text>
+<rect x="696" y="82" width="90" height="90" rx="2" class="caja"/>
+<text x="741" y="76" class="t t-b" text-anchor="middle">C</text>
+<rect x="456" y="109" width="90" height="9" rx="0" class="c-tra"/>
+<rect x="630" y="82" width="9" height="90" rx="0" class="c-red"/>
+<rect x="750" y="109" width="9" height="9" rx="0" class="c-enl"/>
+<text x="558" y="131" class="t t-b" text-anchor="middle" style="font-size:20px">×</text>
+<text x="678" y="131" class="t t-b" text-anchor="middle" style="font-size:20px">=</text>
+<text x="501" y="188" class="t t-s k-tra" text-anchor="middle">fila i</text>
+<text x="621" y="188" class="t t-s k-red" text-anchor="middle">columna j</text>
+<text x="741" y="188" class="t t-s k-enl" text-anchor="middle">C[i][j]</text>
+<text x="450" y="214" class="t t-s t-b">Memoria, con n = 1024 (4 bytes por float):</text>
+<text x="450" y="238" class="t t-s t-mono">A[i*n + k]</text>
+<rect x="560" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<rect x="594" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<rect x="628" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<rect x="662" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<rect x="696" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<rect x="730" y="226" width="30" height="16" rx="2" class="c-tra"/>
+<text x="768" y="238" class="t t-s">+4 B</text>
+<text x="450" y="272" class="t t-s t-mono">B[k*n + j]</text>
+<rect x="560" y="260" width="30" height="16" rx="2" class="c-red"/>
+<path d="M590 268L620 268" class="ln ln-d"/>
+<rect x="620" y="260" width="30" height="16" rx="2" class="c-red"/>
+<path d="M650 268L680 268" class="ln ln-d"/>
+<rect x="680" y="260" width="30" height="16" rx="2" class="c-red"/>
+<path d="M710 268L740 268" class="ln ln-d"/>
+<rect x="740" y="260" width="30" height="16" rx="2" class="c-red"/>
+<text x="778" y="272" class="t t-s">+4.096 B</text>
+<text x="450" y="298" class="t t-s">Cada salto de 4.096 B trae una línea nueva de 64 B</text>
+<text x="450" y="313" class="t t-s">de la caché para usar solo 4 B.</text>
+<text x="450" y="338" class="t t-s">2n³ = 2.147.483.648 FLOP · tres matrices: 12 MiB</text>
+<text x="450" y="355" class="t t-s">matmul_ijk, un hilo, -O2: 1,93 s (1,1 GFLOP/s)</text>
+<rect x="20" y="372" width="820" height="40" rx="8" class="caja"/>
+<text x="40" y="397" class="t t-s">Mismos nombres en todo el curso: el filtro es «desenfocar» y la multiplicación es «matmul». Cada capítulo los acelera un poco más.</text>
+</svg></div><figcaption><b>Los dos programas del curso.</b> A la izquierda, el filtro: una ventana de 9 × 9 píxeles (radio 4) alrededor de cada píxel de la foto de 1.920 × 1.080, con 81 sumas por píxel y 167,96 MFLOP en total; un hilo tarda 160 ms. A la derecha, la multiplicación de matrices con <span class="math">n = 1.024</span>: la fila <span class="math">i</span> de <span class="math">A</span> y la columna <span class="math">j</span> de <span class="math">B</span> dan el elemento <span class="math">C[i][j]</span>. Debajo, la memoria: <code>A[i*n + k]</code> avanza de 4 en 4 bytes, mientras <code>B[k*n + j]</code> salta 4.096 bytes en cada paso. La versión <code>ijk</code> tarda 1,93 s.</figcaption></figure><div class="lab" id="01-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El filtro en un solo hilo: cambia el radio del desenfoque y el tamaño de la foto y mira crecer el tiempo</h3></div><p class="hint">El laboratorio corre el mismo filtro, en JavaScript y con un solo hilo, sobre la foto sintética del curso. Elige el tamaño y el radio y pulsa «Medir»: el punto rosa es el tiempo de tu navegador y la curva morada, el del equipo de referencia en C. Mide los 8 radios y mira que el tiempo sigue a la ventana de <span class="math">(2r+1)^2</span> píxeles. La línea verde es el techo del equipo de referencia con 4 núcleos.</p><style>
+[id="01-lab-2"] .p01b-svg{width:100%;height:auto;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+[id="01-lab-2"] .p01b-svg text{font-family:var(--f-display);fill:var(--muted);font-size:11px}
+[id="01-lab-2"] .p01b-svg text.p01b-b{fill:var(--ink);font-weight:700}
+[id="01-lab-2"] .p01b-img{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+[id="01-lab-2"] .p01b-img figure{margin:0;display:grid;gap:4px;font:600 .78rem var(--f-display);color:var(--muted)}
+[id="01-lab-2"] .p01b-img canvas{width:240px;height:135px;max-width:100%;border:1px solid var(--line);border-radius:6px;image-rendering:pixelated}
+[id="01-lab-2"] .p01b-sw{display:inline-block;width:12px;height:3px;margin-right:6px;vertical-align:3px}
+</style>
+<div class="opciones">
+  <label>Tamaño de la foto
+    <select id="p01b-tam">
+      <option value="s">480 × 270 (129.600 píxeles)</option>
+      <option value="m">960 × 540 (518.400 píxeles)</option>
+      <option value="l" selected>1.920 × 1.080 (2.073.600 píxeles, la foto del curso)</option>
+    </select>
+  </label>
+</div>
+<div class="ctls">
+  <label class="ctl">Radio del desenfoque (r) <output id="p01b-r-o">4</output><input id="p01b-r" type="range" min="1" max="8" step="1" value="4"></label>
+</div>
+<div class="btns">
+  <button type="button" class="primary" id="p01b-medir">Medir en este navegador</button>
+  <button type="button" id="p01b-todos">Medir los 8 radios</button>
+  <button type="button" id="p01b-borrar">Borrar mediciones</button>
+</div>
+<div class="p01b-img">
+  <figure><canvas id="p01b-c0" width="240" height="135" role="img" aria-label="La foto sintética: tablero de casillas de 64 píxeles más un degradado horizontal"></canvas>original</figure>
+  <figure><canvas id="p01b-c1" width="240" height="135" role="img" aria-label="La foto después del desenfoque, o vacía hasta que se mide"></canvas><span id="p01b-c1t">desenfocada (aún sin medir)</span></figure>
+</div>
+<svg class="p01b-svg" id="p01b-svg" viewBox="0 0 640 300" role="img" aria-label="Tiempo del filtro en milisegundos, en escala logarítmica, para los radios 1 a 8: la curva del equipo de referencia con un hilo, el techo del modelo roofline con cuatro núcleos y los puntos medidos en este navegador"></svg>
+<div class="legend">
+  <span><i class="p01b-sw" style="background:var(--c-tra)"></i>equipo de referencia, C con un hilo (medido en r = 1, 4 y 8; entre ellos, interpolado)</span>
+  <span><i class="p01b-sw" style="background:var(--c-enl)"></i>techo del <em>roofline</em>, 4 núcleos</span>
+  <span><i class="p01b-sw" style="background:var(--c-apl)"></i>tu navegador, JavaScript, un hilo</span>
+</div>
+<div class="readout texto" id="p01b-out" aria-live="polite"></div>
+<p class="hint">El tiempo de tu navegador depende de tu equipo, de su carga y de si está en modo ahorro: mide de nuevo y verás variación. La referencia es un Core i7-6700 con Clang 20 -O2, mejor de 5. El techo supone que cada píxel se lee y se escribe una vez (8 bytes) a 34,1 GB/s o que los 4 núcleos llegan a su pico de 435,2 GFLOP/s, lo que sea más lento. Con la foto completa y r = 8, JavaScript puede tardar varios segundos y la página se queda quieta mientras mide.</p></div></section>
+<section><h2>Medir bien: tiempo de pared, repeticiones, calentamiento y variación</h2><div class="prose"><p>Todo el curso se apoya en mediciones, y una medición descuidada engaña. Cuatro hábitos bastan para que las cifras del curso, y las tuyas, sean confiables.</p><ul><li><b>Mide tiempo de pared</b> (<i>wall-clock time</i>): el que pasa en un reloj de pared entre el principio y el final. No uses el tiempo de CPU (<i>central processing unit</i>, el procesador; <code>clock()</code> en C), que suma el tiempo de todos los hilos: un programa con 4 hilos que acaba en 1 s de pared puede reportar 4 s de CPU y parecer más lento. En el curso, <code>omp_get_wtime()</code> o <code>timespec_get</code> hacen de reloj de pared.</li><li><b>Calienta antes de medir</b> (<i>warm-up</i>). La primera ejecución es la más lenta: las cachés están frías, las páginas de memoria todavía no se han tocado y el procesador puede estar en un estado de bajo consumo con una frecuencia menor. Se ejecuta una vez sin medir.</li><li><b>Repite y quédate con el mejor.</b> El sistema operativo, otros procesos y la frecuencia variable del chip meten ruido, casi siempre hacia arriba. El <b>mejor de varias</b> ejecuciones responde a «¿qué puede hacer este código?»; la <b>mediana</b> responde a «¿qué hace normalmente?». Los programas del curso reportan el mejor de 5, y lo dicen. En una medición hecha con otras tareas pesadas corriendo en el equipo de referencia, el filtro con <span class="math">r = 4</span> salió en unos 187 ms en lugar de 160: el ruido pudo costar más de un 15 %.</li><li><b>Reporta la variación y comprueba el resultado.</b> Si las ejecuciones difieren mucho entre sí, la cifra no dice nada; y un programa que imprime un valor de salida confirma que la versión rápida sigue calculando lo mismo, y evita que el compilador elimine un cálculo cuyo resultado nunca se usa.</li></ul></div><figure class="fig fig-flujo" id="01-diagrama-7"><div class="lienzo"><svg viewBox="0 0 860 520" style="min-width:720px" role="img" aria-label="Diagrama de flujo del protocolo de medición del curso. 1: preparar la foto fuera del reloj. 2: calentar con una ejecución que no se mide. 3: repetir 5 veces leer el reloj, ejecutar, leer el reloj y quedarse con el mejor. 4: informar el mejor de 5. 5: comprobar el resultado con un valor de control. A la derecha, por qué se hace cada paso: tiempo de pared, cachés frías, ruido del sistema y que el compilador no elimine el cálculo." xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a01d7-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--c-red)"/></marker></defs>
+<text x="20" y="24" class="t t-xs t-b t-m">CÓMO SE MIDE EN EL CURSO: UNA MEDICIÓN HONESTA EN CINCO PASOS</text>
+<rect x="30" y="48" width="330" height="44" rx="8" class="c-red"/>
+<text x="44" y="68" class="t t-b">① Preparar los datos</text>
+<text x="44" y="84" class="t t-s t-mono">foto_sintetica(ent, ...) fuera del reloj</text>
+<rect x="30" y="118" width="330" height="44" rx="8" class="c-fis"/>
+<text x="44" y="138" class="t t-b">② Calentar</text>
+<text x="44" y="154" class="t t-s t-mono">una ejecución que no se mide</text>
+<rect x="30" y="188" width="330" height="150" rx="8" class="c-tra"/>
+<text x="44" y="208" class="t t-b">③ Repetir 5 veces</text>
+<rect x="30" y="364" width="330" height="44" rx="8" class="c-enl"/>
+<text x="44" y="384" class="t t-b">④ Informar</text>
+<text x="44" y="400" class="t t-s t-mono">el mejor de 5 (y, si hace falta, la mediana)</text>
+<rect x="30" y="434" width="330" height="44" rx="8" class="c-apl"/>
+<text x="44" y="454" class="t t-b">⑤ Comprobar</text>
+<text x="44" y="470" class="t t-s t-mono">control = sal[540 * ANCHO + 960]</text>
+<rect x="44" y="214" width="302" height="24" rx="4" class="caja"/>
+<text x="54" y="231" class="t t-s t-mono">t0 = ahora()</text>
+<rect x="44" y="244" width="302" height="24" rx="4" class="caja"/>
+<text x="54" y="261" class="t t-s t-mono">desenfocar(ent, sal, ...)</text>
+<rect x="44" y="274" width="302" height="24" rx="4" class="caja"/>
+<text x="54" y="291" class="t t-s t-mono">t = ahora() - t0</text>
+<rect x="44" y="304" width="302" height="24" rx="4" class="caja"/>
+<text x="54" y="321" class="t t-s t-mono">mejor = min(mejor, t)</text>
+<path d="M195 92L195 118" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d7-red)"/>
+<path d="M195 162L195 188" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d7-red)"/>
+<path d="M195 338L195 364" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d7-red)"/>
+<path d="M195 408L195 434" class="ln s-red" style="stroke-width:1.6" marker-end="url(#a01d7-red)"/>
+<text x="420" y="40" class="t t-b">Por qué cada paso</text>
+<text x="420" y="62" class="t t-s">Generar la foto cuesta tiempo y no es lo que se quiere medir.</text>
+<text x="420" y="132" class="t t-s">La primera ejecución es la más lenta: las cachés están frías,</text>
+<text x="420" y="148" class="t t-s">las páginas de memoria aún no se han tocado y el reloj del chip puede estar bajo.</text>
+<text x="420" y="202" class="t t-s">Una sola medición mezcla el programa con el ruido del sistema:</text>
+<text x="420" y="218" class="t t-s">otros procesos, interrupciones, el turbo. Repetir y tomar el mejor lo aísla.</text>
+<text x="420" y="278" class="t t-s">Tiempo de pared (wall clock), no tiempo de CPU: con 4 hilos, clock()</text>
+<text x="420" y="294" class="t t-s">suma el tiempo de los 4 y parece que el programa tardó más, no menos.</text>
+<text x="420" y="378" class="t t-s">El mejor responde «¿qué puede hacer este código?»; la mediana,</text>
+<text x="420" y="394" class="t t-s">«¿qué hace normalmente?». Dilo, y reporta la variación si importa.</text>
+<text x="420" y="448" class="t t-s">Imprimir un valor de salida evita que el compilador elimine el</text>
+<text x="420" y="464" class="t t-s">cálculo, y confirma que la versión rápida sigue dando lo mismo.</text>
+<path d="M368 262L410 262" class="ln s-red" style="stroke-width:1.2" stroke-dasharray="4 4" marker-end="url(#a01d7-red)"/>
+</svg></div><figcaption><b>Cómo se mide en el curso.</b> Cinco pasos de arriba abajo. ① Preparar los datos fuera del reloj, con <code>foto_sintetica</code>. ② Calentar con una ejecución que no se mide. ③ Repetir 5 veces: leer el reloj, ejecutar, leer el reloj y guardar el mejor. ④ Informar el mejor de 5, y la mediana si hace falta. ⑤ Comprobar el resultado con un valor de control. A la derecha, la razón de cada paso.</figcaption></figure><div class="prose"><p>El <code>main</code> del filtro tiene exactamente esa forma:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">foto_sintetica(ent, ANCHO, ALTO);</span>
+<span class="ln">desenfocar(ent, sal, ANCHO, ALTO, r);           /* calentamiento */</span>
+<span class="ln">double mejor = 1e30;</span>
+<span class="ln">for (int i = 0; i &lt; reps; i++) {</span>
+<span class="ln">    double t0 = ahora();</span>
+<span class="ln">    desenfocar(ent, sal, ANCHO, ALTO, r);</span>
+<span class="ln">    double t = ahora() - t0;</span>
+<span class="ln">    if (t &lt; mejor) mejor = t;</span>
+<span class="ln">}</span>
+<span class="ln">double flop = (double)(2 * r + 1) * (2 * r + 1) * ANCHO * ALTO;</span>
+<span class="ln">printf("radio %d: mejor de %d = %.2f ms, %.2f GFLOP/s\n",</span>
+<span class="ln">       r, reps, mejor * 1e3, flop / mejor * 1e-9);</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Dos cuidados más. Primero, compila siempre con optimización (<code>-O2</code>) y di qué bandera usaste: sin ella el mismo código puede ser varias veces más lento y la comparación no vale. Segundo, convierte el tiempo en una tasa (GFLOP/s) y compárala con el pico: un tiempo en milisegundos no dice si el programa va bien o mal; «1,05 de 435,2 GFLOP/s» sí. Es la idea que usa el modelo <i>roofline</i> desde el capítulo 3. Para el rigor de reportar mediciones en artículos, el trabajo de Hoefler y Belli sobre cómo comparar sistemas paralelos es una lectura recomendada.</p></div><div class="ml"><b>En la práctica</b><p><b>Tu teléfono ya lo hace.</b> Un teléfono actual tiene un procesador de 6 a 8 núcleos, en dos o tres tamaños (unos de alto rendimiento y otros de bajo consumo, el esquema que el <a href="https://aaramirez.github.io/arquitectura-del-computador/14-multinucleo-y-energia.html" target="_blank" rel="noopener">capítulo 14 de Arquitectura</a> llama <i>big.LITTLE</i>), una GPU y un acelerador de inteligencia artificial, todo en un solo chip y alimentado por una batería. Los sistemas operativos reparten las aplicaciones entre esos núcleos; las bibliotecas de imágenes, de video y de aprendizaje automático usan los vectores y la GPU por ti. Cuando un programa ordinario se siente lento en un equipo moderno, casi siempre es porque usa un solo núcleo y un solo carril de los vectores, como el filtro de un hilo de este capítulo.</p></div></section>
+<section><h2>La idea clave</h2><div class="prose"><p>El <b>rendimiento ya no llega solo</b>: desde 2005 la frecuencia no sube, porque la potencia crece como el cubo de la frecuencia, y los transistores que siguen duplicándose cada dos años se gastan en <b>más núcleos, vectores más anchos y aceleradores</b>. Para aprovecharlos hay que escribir el programa para que use el ancho del hardware. Hay <b>concurrencia</b> (varias tareas en curso) y <b>paralelismo</b> (varias cosas en el mismo instante); la taxonomía de Flynn los ordena en <b>SISD, SIMD, MISD y MIMD</b>, y el paralelismo se reparte por <b>datos</b> o por <b>tareas</b>. En el equipo de referencia, el pico de 435,2 GFLOP/s es 32 veces el de un núcleo escalar, y los dos programas del curso, el filtro de 160 ms y la multiplicación <code>ijk</code> de 1,93 s, rinden alrededor de 1 GFLOP/s con un hilo. Medir bien, con tiempo de pared, calentamiento y el mejor de varias repeticiones, es lo que permite ver cuánto se acorta esa distancia en cada capítulo.</p></div></section>
+<section><h2>Pruébate</h2><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué dejó de crecer y qué siguió creciendo hacia 2005?</summary><p>La frecuencia y el rendimiento de un solo hilo dejaron de crecer al ritmo anterior (la frecuencia se aplanó). Los transistores siguieron duplicándose cada dos años aproximadamente, y el número de núcleos pasó de 1 o 2 a decenas y cientos.</p></details><details><summary>Calcula el pico FP32 de un chip de 8 núcleos con AVX2 (2 unidades FMA de 256 bits por núcleo) a 3 GHz.</summary><p>8 núcleos × 2 unidades × 8 carriles × 2 FLOP × 3 GHz = 768 GFLOP/s.</p></details><details><summary>Un programa lanza dos hilos en un computador de un solo núcleo. ¿Es concurrente? ¿Es paralelo?</summary><p>Es concurrente, porque tiene dos tareas en curso que el sistema operativo alterna; no es paralelo, porque en cada instante solo se ejecuta una.</p></details><details><summary>Clasifica según Flynn: una instrucción <code>vaddps</code> de AVX2, cuatro hilos de OpenMP en cuatro núcleos y un bucle compilado sin vectores en un hilo.</summary><p>La instrucción <code>vaddps</code> es SIMD; los cuatro hilos son MIMD (en el estilo SPMD); el bucle sin vectores es SISD.</p></details><details><summary>¿Cuántas operaciones hace el filtro por píxel y en total con <span class="math">r = 4</span>? ¿Y con <span class="math">r = 8</span>?</summary><p>Con <span class="math">r = 4</span> la ventana es de 9 × 9 = 81 píxeles y son 81 × 2.073.600 = 167,96 MFLOP; con <span class="math">r = 8</span> es de 17 × 17 = 289 y son 599,27 MFLOP.</p></details><details><summary>Un programa se mide 5 veces y da 150, 120, 118, 119 y 121 ms. ¿Qué reportas y por qué?</summary><p>El mejor de 5, 118 ms (la mediana, 120 ms, también sirve si se dice). La primera medición, 150 ms, probablemente incluye el calentamiento, y por eso conviene descartarla o hacer una ejecución previa sin medir.</p></details><details><summary>¿Por qué <code>clock()</code> puede hacer que un programa de 4 hilos parezca más lento de lo que es?</summary><p>Porque <code>clock()</code> mide tiempo de CPU, que suma el de todos los hilos: 4 hilos de 1 s cada uno dan 4 s de CPU aunque el reloj de pared marque 1 s.</p></details></div></section>
+<section><h2>Para investigar</h2><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es la ley de Koomey y qué dice de la eficiencia energética del cálculo a lo largo del tiempo?<small>Pista: busca «Koomey's law computations per kilowatt-hour».</small></li><li>¿Por qué dos hilos de Python no ejecutan cálculo de Python en paralelo en CPython, y cómo se evita?<small>Pista: busca «Global Interpreter Lock» y «multiprocessing».</small></li><li>¿Por qué algunos procesadores bajan su frecuencia cuando ejecutan instrucciones AVX-512?<small>Pista: busca «AVX-512 frequency throttling license».</small></li><li>¿Qué es la ley de Wirth y cómo se relaciona con el almuerzo gratis que se acabó?<small>Pista: busca «Wirth's law software getting slower».</small></li><li>¿Qué es el paralelismo a nivel de hilo especulativo y por qué los procesadores no lo usan de manera general?<small>Pista: busca «thread-level speculation».</small></li></ol></div></section>
+<section><h2>Para saber más</h2><div class="vids"><span>Para saber más</span><a class="vid" href="http://www.gotw.ca/publications/concurrency-ddj.htm" target="_blank" rel="noopener">The Free Lunch Is Over <small>el artículo de Herb Sutter de 2005 que anunció que el software tendría que volverse concurrente, en inglés</small></a><a class="vid" href="https://www.karlrupp.net/2018/02/42-years-of-microprocessor-trend-data/" target="_blank" rel="noopener">Datos de microprocesadores, el blog de Karl Rupp <small>Karl Rupp explica los datos de la figura y cómo los reunió, en inglés</small></a><a class="vid" href="https://github.com/karlrupp/microprocessor-trend-data" target="_blank" rel="noopener">microprocessor-trend-data <small>los datos crudos de Rupp, con licencia CC BY 4.0</small></a><a class="vid" href="https://go.dev/blog/waza-talk" target="_blank" rel="noopener">Concurrency is not parallelism <small>la charla de Rob Pike sobre la diferencia, en inglés</small></a><a class="vid" href="https://en.wikipedia.org/wiki/Flynn%27s_taxonomy" target="_blank" rel="noopener">Taxonomía de Flynn <small>las cuatro clases y sus variantes, con referencias al artículo original, en inglés</small></a><a class="vid" href="https://htor.inf.ethz.ch/publications/img/hoefler-scientific-benchmarking.pdf" target="_blank" rel="noopener">Scientific Benchmarking of Parallel Computing Systems <small>Hoefler y Belli sobre cómo medir y reportar el rendimiento paralelo, en inglés</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="01-lab-1"]');
+  const $=id=>raiz.querySelector('#p01a-'+id);
+  const DATOS={"tra":[[1971.88,2.31],[1972.31,3.55],[1974.33,6.1],[1979.57,29.2],[1982.31,136.0],[1985.91,274.0],[1986.25,109.0],[1988.65,122.0],[1989.47,1210.0],[1990.58,1210.0],[1992.4,1210.0],[1992.69,3110.0],[1992.69,1110.0],[1993.03,1720.0],[1993.41,3110.0],[1993.41,922.0],[1994.71,1910.0],[1994.71,2790.0],[1995.43,9650.0],[1995.72,3110.0],[1996.15,5470.0],[1996.35,6790.0],[1996.35,3650.0],[1996.44,4290.0],[1996.83,9650.0],[1997.36,5470.0],[1997.45,3550.0],[1997.55,8900.0],[1997.64,7570.0],[1998.89,15300.0],[1999.13,9390.0],[1999.18,6980.0],[1999.47,9390.0],[1999.47,21700.0],[2000.19,22300.0],[2000.67,28400.0],[2000.67,37200.0],[2001.11,29200.0],[2001.2,42600.0],[2001.68,25500.0],[2001.83,37200.0],[2002.4,55700.0],[2002.79,38200.0],[2002.88,221000.0],[2003.41,151000.0],[2003.51,54200.0],[2003.65,106000.0],[2004.81,125000.0],[2004.81,106000.0],[2004.81,274000.0],[2005.72,233000.0],[2005.82,112000.0],[2005.96,305000.0],[2006.06,115000.0],[2006.88,379000.0],[2006.88,155000.0],[2006.92,246000.0],[2006.97,297000.0],[2006.97,583000.0],[2007.07,151000.0],[2007.64,583000.0],[2007.74,233000.0],[2007.79,806000.0],[2007.84,115000.0],[2007.98,509000.0],[2008.22,445000.0],[2008.46,410000.0],[2009.18,457000.0],[2009.28,784000.0],[2009.66,2310000.0],[2009.71,1910000.0],[2010.19,410000.0],[2010.38,1310000.0],[2011.16,1170000.0],[2011.32,2600000.0],[2011.9,1200000.0],[2012.4,2400000.0],[2012.41,2300000.0],[2012.7,2100000.0],[2012.9,1200000.0],[2013.4,5000000.0],[2013.8,4300000.0],[2014.16,4300000.0],[2014.5,4200000.0],[2014.8,2600000.0],[2014.81,3800000.0],[2014.82,5700000.0],[2016.33,7200000.0],[2016.67,8000000.0],[2017.5,19200000.0],[2018.4,8000000.0],[2018.5,21100000.0],[2019.3,8000000.0],[2019.8,39500000.0],[2020.1,30400000.0],[2020.9,16000000.0],[2021.8,57000000.0],[2021.9,58200000.0],[2021.9,55000000.0]],"esp":[[1988.65,83.5],[1989.47,50.0],[1990.62,55.7],[1992.4,90.6],[1992.69,178.0],[1992.69,274.0],[1993.03,322.0],[1993.41,239.0],[1994.76,349.0],[1994.76,599.0],[1995.43,1030.0],[1995.72,410.0],[1996.15,922.0],[1996.15,973.0],[1996.35,667.0],[1996.35,1380.0],[1996.88,1810.0],[1997.36,1270.0],[1997.45,1760.0],[1997.6,828.0],[1997.64,1460.0],[1998.89,3550.0],[1999.18,2310.0],[1999.18,1140.0],[1999.47,2710.0],[1999.52,1860.0],[2000.19,3370.0],[2000.67,4780.0],[2001.11,5470.0],[2001.2,6260.0],[2001.68,4290.0],[2001.78,6260.0],[2002.4,9390.0],[2002.84,8660.0],[2002.88,9390.0],[2003.41,10200.0],[2003.51,11300.0],[2003.65,13300.0],[2004.81,18900.0],[2004.81,16500.0],[2004.81,21100.0],[2005.77,17000.0],[2005.87,21100.0],[2006.88,18900.0],[2006.92,21100.0],[2006.97,35200.0],[2007.07,23500.0],[2007.79,31600.0],[2007.84,14100.0],[2008.17,20500.0],[2009.3,36600.0],[2009.5,21100.0],[2009.7,37700.0],[2010.3,42000.0],[2010.5,25800.0],[2011.16,46000.0],[2011.32,39000.0],[2011.9,33000.0],[2012.4,31000.0],[2012.41,59000.0],[2012.9,33000.0],[2013.8,59000.0],[2014.16,59000.0],[2014.8,66000.0],[2014.81,65000.0],[2014.82,66000.0],[2016.33,73900.0],[2017.58,77900.0],[2017.59,83600.0],[2019.3,90900.0],[2019.8,78300.0],[2020.1,99000.0],[2020.2,97200.0],[2021.3,105000.0]],"fre":[[1971.88,0.704],[1972.26,0.509],[1974.33,2.02],[1979.57,5.05],[1982.31,6.1],[1985.91,16.1],[1986.25,16.1],[1988.65,40.3],[1989.47,24.8],[1990.58,33.4],[1992.4,65.5],[1992.69,60.4],[1992.69,101.0],[1993.03,198.0],[1993.41,67.3],[1993.41,40.3],[1994.71,151.0],[1994.71,297.0],[1995.43,297.0],[1995.72,90.6],[1996.11,198.0],[1996.35,198.0],[1996.44,90.6],[1996.83,509.0],[1997.36,253.0],[1997.45,538.0],[1997.55,233.0],[1997.64,297.0],[1998.85,496.0],[1999.13,297.0],[1999.18,400.0],[1999.47,457.0],[1999.47,509.0],[2000.19,743.0],[2000.67,1000.0],[2001.11,898.0],[2001.2,2020.0],[2001.68,806.0],[2001.78,1420.0],[2002.4,2250.0],[2002.79,1810.0],[2002.88,1000.0],[2003.41,1180.0],[2003.51,2190.0],[2003.61,1810.0],[2004.81,2640.0],[2004.81,1910.0],[2004.86,3650.0],[2005.72,3190.0],[2005.87,2790.0],[2005.96,1210.0],[2006.01,2250.0],[2006.88,3650.0],[2006.88,2640.0],[2007.02,2710.0],[2007.07,2310.0],[2007.64,2940.0],[2007.74,4660.0],[2007.74,4070.0],[2007.84,2020.0],[2007.98,1420.0],[2008.17,2020.0],[2008.17,2310.0],[2008.46,3020.0],[2009.18,2500.0],[2009.28,3280.0],[2009.42,2640.0],[2009.66,2640.0],[2009.71,3280.0],[2010.19,2310.0],[2011.16,3470.0],[2011.32,2400.0],[2011.9,3000.0],[2012.4,3100.0],[2012.41,2900.0],[2012.7,3700.0],[2012.9,2500.0],[2013.4,1200.0],[2013.8,2700.0],[2014.16,2800.0],[2014.5,3700.0],[2014.8,3200.0],[2014.81,2600.0],[2014.82,2300.0],[2016.33,2200.0],[2016.5,1500.0],[2016.67,4000.0],[2017.5,2200.0],[2017.58,2100.0],[2017.59,2500.0],[2018.4,3400.0],[2018.5,1200.0],[2019.3,2700.0],[2019.8,2250.0],[2020.1,2900.0],[2020.2,2700.0],[2020.9,3200.0],[2021.3,2300.0],[2021.8,3200.0],[2021.9,1000.0],[2021.9,2600.0]],"pot":[[1971.88,0.445],[1972.31,0.422],[1974.33,0.922],[1979.57,1.72],[1982.31,3.02],[1985.91,1.54],[1986.25,3.02],[1988.65,3.96],[1989.47,2.79],[1990.58,3.46],[1992.4,5.94],[1992.69,14.5],[1993.03,35.2],[1993.41,3.02],[1993.41,13.3],[1994.71,28.4],[1994.71,3.02],[1995.43,50.0],[1995.72,16.1],[1996.15,33.4],[1996.3,30.8],[1996.35,10.2],[1996.44,11.3],[1996.88,43.7],[1997.36,24.8],[1997.45,36.2],[1997.55,17.0],[1997.64,32.5],[1998.89,90.6],[1999.18,30.0],[1999.18,14.1],[1999.47,17.0],[1999.47,21.1],[2000.19,36.2],[2000.67,48.7],[2000.67,20.0],[2001.11,71.0],[2001.2,73.0],[2001.68,98.2],[2001.83,57.3],[2002.4,48.7],[2002.84,62.1],[2002.88,98.2],[2003.41,155.0],[2003.51,75.0],[2003.65,88.2],[2004.81,88.2],[2004.81,115.0],[2004.86,101.0],[2005.72,129.0],[2005.82,85.8],[2005.96,73.0],[2006.06,24.8],[2006.88,129.0],[2006.92,65.5],[2006.92,125.0],[2006.97,75.0],[2007.07,31.6],[2007.64,132.0],[2007.79,101.0],[2007.88,31.6],[2007.98,85.8],[2008.17,77.0],[2008.22,95.6],[2008.46,65.5],[2009.18,95.6],[2009.28,132.0],[2009.47,125.0],[2009.57,95.6],[2009.66,132.0],[2010.38,168.0],[2011.16,130.0],[2011.32,130.0],[2011.9,95.0],[2012.4,140.0],[2012.41,130.0],[2012.7,200.0],[2012.9,115.0],[2013.4,300.0],[2013.8,130.0],[2014.16,155.0],[2014.5,200.0],[2014.8,135.0],[2014.81,135.0],[2014.82,140.0],[2016.33,145.0],[2016.5,245.0],[2017.5,180.0],[2017.58,140.0],[2017.59,205.0],[2018.4,190.0],[2018.5,250.0],[2019.3,205.0],[2019.8,225.0],[2020.1,280.0],[2020.2,205.0],[2020.9,28.0],[2021.3,290.0],[2021.8,30.0],[2021.9,500.0],[2021.9,100.0]],"nuc":[[1971.88,1.0],[1972.26,1.0],[1974.28,1.0],[1979.62,1.0],[1982.31,1.0],[1985.91,1.0],[1986.25,1.0],[1988.65,1.0],[1989.47,1.0],[1990.58,1.0],[1992.36,1.0],[1992.69,1.0],[1992.98,1.0],[1993.41,1.0],[1994.71,1.0],[1995.43,1.0],[1995.77,1.0],[1996.11,1.0],[1996.49,1.0],[1996.88,1.0],[1997.26,1.0],[1997.45,1.0],[1997.69,1.0],[1998.85,1.0],[1999.18,1.0],[1999.52,1.0],[2000.19,1.0],[2000.67,1.0],[2001.11,1.0],[2001.63,1.0],[2001.78,1.0],[2002.36,1.0],[2002.74,1.0],[2002.93,1.0],[2003.32,1.0],[2003.51,1.0],[2003.7,1.0],[2004.81,2.0],[2004.86,1.0],[2005.72,2.0],[2005.82,1.0],[2005.96,8.0],[2006.06,2.0],[2006.83,2.0],[2007.07,2.0],[2007.64,4.0],[2007.74,9.0],[2007.74,2.0],[2007.88,2.0],[2007.98,8.0],[2008.17,4.0],[2008.46,2.0],[2009.18,3.0],[2009.23,4.0],[2009.47,4.0],[2009.62,3.0],[2009.71,8.0],[2009.71,6.0],[2010.19,16.0],[2011.16,12.0],[2011.32,20.0],[2011.9,8.0],[2012.4,16.0],[2012.41,16.0],[2012.7,32.0],[2012.9,16.0],[2013.4,240.0],[2013.8,24.0],[2014.16,30.0],[2014.5,64.0],[2014.8,16.0],[2014.81,24.0],[2014.82,36.0],[2016.33,44.0],[2016.5,272.0],[2016.67,96.0],[2017.5,64.0],[2017.58,44.0],[2017.59,56.0],[2018.4,88.0],[2018.5,80.0],[2019.3,56.0],[2019.8,128.0],[2020.1,128.0],[2020.2,56.0],[2020.9,8.0],[2021.3,80.0],[2021.8,10.0],[2021.9,208.0],[2021.9,64.0]]};
+  const SER=[
+    {k:'tra',cls:'--c-tra',nom:'Transistores (miles)',cor:'transistores'},
+    {k:'esp',cls:'--c-red',nom:'Rendimiento de un hilo (SPECint)',cor:'el rendimiento de un hilo'},
+    {k:'fre',cls:'--c-fis',nom:'Frecuencia (MHz)',cor:'la frecuencia'},
+    {k:'pot',cls:'--c-apl',nom:'Potencia típica (W)',cor:'la potencia'},
+    {k:'nuc',cls:'--c-enl',nom:'Núcleos lógicos',cor:'los núcleos'}
+  ];
+  const on={tra:true,esp:true,fre:true,pot:true,nuc:true};
+  let log=true;
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const W=640,H=340,X0=58,X1=626,YT=14,YB=312;
+  const X=a=>X0+(a-1970)/(2022-1970)*(X1-X0);
+  function ajuste(pts,y0,y1){
+    const p=pts.filter(q=>q[0]>=y0&&q[0]<y1);
+    if(p.length<3)return null;
+    const m=p.length;let mx=0,my=0;
+    p.forEach(q=>{mx+=q[0];my+=Math.log10(q[1]);});mx/=m;my/=m;
+    let sxy=0,sxx=0;p.forEach(q=>{sxy+=(q[0]-mx)*(Math.log10(q[1])-my);sxx+=(q[0]-mx)*(q[0]-mx);});
+    const s=sxy/sxx;
+    return {mx,my,s,lo:Math.min(...p.map(q=>q[0])),hi:Math.max(...p.map(q=>q[0])),g:(Math.pow(10,s)-1)*100};
+  }
+  const maxs={};SER.forEach(s=>{maxs[s.k]=Math.max(...DATOS[s.k].map(q=>q[1]));});
+  const bar=$('ser');
+  SER.forEach(s=>{const b=document.createElement('button');b.type='button';b.dataset.k=s.k;b.setAttribute('aria-pressed','true');
+    b.innerHTML='<span class="p01a-sw" style="background:var('+s.cls+')"></span>'+s.nom;bar.appendChild(b);
+    b.addEventListener('click',()=>{on[s.k]=!on[s.k];dibujar();});});
+  function pct(g){return (g>=0?'+':'')+nf(g,Math.abs(g)<10?1:0)+' %';}
+  function dibujar(){
+    const c=+$('c').value;$('c-o').textContent=c;
+    $('log').setAttribute('aria-pressed',log);$('lin').setAttribute('aria-pressed',!log);
+    bar.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',on[b.dataset.k]));
+    const Y=(k,v)=>log?YB-(Math.log10(v)+1)/9*(YB-YT):YB-v/maxs[k]*(YB-YT);
+    let s='';
+    if(log){const et=['0,1','1','10','100','1.000','10.000','100.000','1 M','10 M','100 M'];
+      for(let i=0;i<10;i++){const y=YB-i/9*(YB-YT);s+='<path d="M'+X0+' '+y+'L'+X1+' '+y+'" style="stroke:var(--line);stroke-width:.6;opacity:.7"/><text x="'+(X0-6)+'" y="'+(y+4)+'" text-anchor="end">'+et[i]+'</text>';}}
+    else{for(let i=0;i<=4;i++){const y=YB-i/4*(YB-YT);s+='<path d="M'+X0+' '+y+'L'+X1+' '+y+'" style="stroke:var(--line);stroke-width:.6;opacity:.7"/><text x="'+(X0-6)+'" y="'+(y+4)+'" text-anchor="end">'+(i*25)+' %</text>';}}
+    for(let a=1970;a<=2020;a+=10)s+='<text x="'+X(a)+'" y="'+(YB+18)+'" text-anchor="middle">'+a+'</text>';
+    s+='<path d="M'+X0+' '+YB+'L'+X1+' '+YB+'" style="stroke:var(--muted);stroke-width:1"/>';
+    s+='<rect x="'+X(c)+'" y="'+YT+'" width="'+(X1-X(c))+'" height="'+(YB-YT)+'" style="fill:var(--paper);opacity:.7"/>';
+    s+='<path d="M'+X(c)+' '+(YT-4)+'L'+X(c)+' '+YB+'" style="stroke:var(--ink);stroke-width:1.6;stroke-dasharray:5 4"/><text class="p01a-b" x="'+(X(c)+5)+'" y="'+(YT+12)+'">'+c+'</text>';
+    const res=[];
+    SER.forEach(se=>{
+      if(!on[se.k])return;
+      const pts=DATOS[se.k],col='var('+se.cls+')';
+      pts.forEach(q=>{s+='<circle cx="'+X(q[0]).toFixed(1)+'" cy="'+Y(se.k,q[1]).toFixed(1)+'" r="2.3" style="fill:'+col+';opacity:.7"/>';});
+      [[1985,c],[c,2022]].forEach(([a,b],i)=>{const f=ajuste(pts,a,b);if(!f)return;
+        const ly=x=>Math.pow(10,f.my+f.s*(x-f.mx));let d='';
+        for(let j=0;j<=24;j++){const x=f.lo+(f.hi-f.lo)*j/24;d+=(j?'L':'M')+X(x).toFixed(1)+' '+Y(se.k,ly(x)).toFixed(1);}
+        s+='<path d="'+d+'" style="stroke:'+col+';stroke-width:2;fill:none"/>';});
+      res.push({se,a:ajuste(pts,1985,c),b:ajuste(pts,c,2022)});
+    });
+    $('svg').innerHTML=s;
+    if(!res.length){$('out').innerHTML='<span>Elige al menos una serie.</span>';return;}
+    let m='';
+    res.forEach(q=>{
+      const a=q.a,b=q.b;if(!a||!b)return;
+      let frase=pct(a.g)+' al año hasta '+c+' y '+pct(b.g)+' desde entonces';
+      if(Math.abs(b.g)<1.5)frase+=' (plana)';
+      else if(b.g>0)frase+=' (se duplica cada '+nf(Math.log(2)/Math.log(1+b.g/100),1)+' años)';
+      m+='<b>'+q.se.nom.replace(/ \(.*\)/,'')+'</b>: '+frase+'.<br>';
+    });
+    const f=res.find(q=>q.se.k==='fre'),n=res.find(q=>q.se.k==='nuc'),t=res.find(q=>q.se.k==='tra');
+    if(f&&f.a&&f.b&&Math.abs(f.b.g)<f.a.g/4)m+='Con el corte en '+c+' la frecuencia dejó de crecer, pero ';
+    else m+='Fíjate en que ';
+    if(t&&t.b)m+='los transistores siguen duplicándose cada '+nf(Math.log(2)/Math.log(1+t.b.g/100),1)+' años'+(n&&n.b&&n.b.g>5?' y lo que creció en su lugar fueron los núcleos ('+pct(n.b.g)+' al año).':'.');
+    else m+='cada serie sigue su propia tendencia.';
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  $('c').addEventListener('input',dibujar);
+  $('log').addEventListener('click',()=>{log=true;dibujar();});
+  $('lin').addEventListener('click',()=>{log=false;dibujar();});
+  dibujar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="01-lab-2"]');
+  const $=id=>raiz.querySelector('#p01b-'+id);
+  const nf=(n,d)=>{const s=Math.abs(n).toFixed(d).split('.');s[0]=s[0].replace(/\B(?=(\d{3})+(?!\d))/g,'.');return (n<0?'-':'')+s.join(',');};
+  const TAM={s:[480,270],m:[960,540],l:[1920,1080]};
+  const REF_MS={1:19.3,4:160,8:642};            /* medidos en el equipo de referencia, foto completa */
+  const PX_REF=1920*1080, BW=34.1e9, PICO=435.2e9;
+  const flop=(r,px)=>(2*r+1)*(2*r+1)*px;
+  function tasa(r){                               /* GFLOP/s medidos en r=1,4,8 e interpolados */
+    const g=k=>flop(k,PX_REF)/(REF_MS[k]*1e-3)*1e-9;
+    if(r<=1)return g(1);
+    if(r<=4)return g(1)+(g(4)-g(1))*(r-1)/3;
+    if(r<=8)return g(4)+(g(8)-g(4))*(r-4)/4;
+    return g(8);
+  }
+  const refMs=(r,px)=>flop(r,px)/(tasa(r)*1e9)*1e3;
+  const techoMs=(r,px)=>Math.max(px*8/BW,flop(r,px)/PICO)*1e3;
+  const med={s:{},m:{},l:{}};
+  let ultimo=null,sinReloj=false;
+  const cache={};
+  function foto(w,h){
+    const k=w+'x'+h;if(cache[k])return cache[k];
+    const e=new Float32Array(w*h),casilla=64*w/1920;
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      const t=((Math.floor(x/casilla)+Math.floor(y/casilla))%2)?1:0;
+      e[y*w+x]=0.7*t+0.3*x/w;
+    }
+    return cache[k]={ent:e,sal:new Float32Array(w*h)};
+  }
+  function desenfocar(ent,sal,w,h,r){
+    const escala=1/((2*r+1)*(2*r+1));
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      let suma=0;
+      for(let dy=-r;dy<=r;dy++){
+        let yy=y+dy;yy=yy<0?0:(yy>h-1?h-1:yy);
+        const fila=yy*w;
+        for(let dx=-r;dx<=r;dx++){
+          let xx=x+dx;xx=xx<0?0:(xx>w-1?w-1:xx);
+          suma+=ent[fila+xx];
+        }
+      }
+      sal[y*w+x]=suma*escala;
+    }
+  }
+  function medir(tam,r){
+    const [w,h]=TAM[tam],f=foto(w,h);
+    let t0=performance.now();desenfocar(f.ent,f.sal,w,h,r);
+    let mejor=performance.now()-t0,reps=1;
+    if(mejor<400){for(let i=0;i<4;i++){t0=performance.now();desenfocar(f.ent,f.sal,w,h,r);const t=performance.now()-t0;if(t<mejor)mejor=t;reps++;}}
+    if(!(mejor>0.01)){sinReloj=true;return;}
+    med[tam][r]={ms:mejor,reps:reps};
+    ultimo={tam:tam,r:r};
+    pintar(tam);
+  }
+  function pintar(tam){
+    const [w,h]=TAM[tam],f=foto(w,h);
+    [['c0',f.ent,true],['c1',f.sal,ultimo&&ultimo.tam===tam]].forEach(([id,buf,ok])=>{
+      const c=$(id),g=c.getContext('2d'),im=g.createImageData(240,135);
+      for(let y=0;y<135;y++)for(let x=0;x<240;x++){
+        const v=ok?Math.max(0,Math.min(255,Math.round(buf[Math.floor(y*h/135)*w+Math.floor(x*w/240)]*255))):235;
+        const i=(y*240+x)*4;im.data[i]=v;im.data[i+1]=v;im.data[i+2]=v;im.data[i+3]=255;
+      }
+      g.putImageData(im,0,0);
+    });
+  }
+  function dibujar(){
+    const tam=$('tam').value,r=+$('r').value,[w,h]=TAM[tam],px=w*h;
+    $('r-o').textContent=r;
+    const X0=64,X1=626,YT=14,YB=262,lo=-1,hi=4;
+    const X=k=>X0+(k-1)/7*(X1-X0-20)+10,Y=ms=>YB-(Math.log10(ms)-lo)/(hi-lo)*(YB-YT);
+    let s='';
+    for(let e=lo;e<=hi;e++){const y=Y(Math.pow(10,e));s+='<path d="M'+X0+' '+y+'L'+X1+' '+y+'" style="stroke:var(--line);stroke-width:.6;opacity:.7"/><text x="'+(X0-6)+'" y="'+(y+4)+'" text-anchor="end">'+nf(Math.pow(10,e),e<0?1:0)+' ms</text>';}
+    for(let k=1;k<=8;k++)s+='<text x="'+X(k)+'" y="'+(YB+18)+'" text-anchor="middle">r = '+k+'</text>';
+    s+='<path d="M'+X0+' '+YB+'L'+X1+' '+YB+'" style="stroke:var(--muted)"/>';
+    const lin=(fn,col,dash)=>{let d='';for(let k=1;k<=8;k++)d+=(k>1?'L':'M')+X(k).toFixed(1)+' '+Y(fn(k,px)).toFixed(1);return '<path d="'+d+'" style="stroke:var('+col+');stroke-width:2.2;fill:none'+(dash?';stroke-dasharray:6 4':'')+'"/>';};
+    s+=lin(techoMs,'--c-enl',true)+lin(refMs,'--c-tra',false);
+    if(tam==='l')[1,4,8].forEach(k=>{s+='<circle cx="'+X(k)+'" cy="'+Y(REF_MS[k])+'" r="4.5" style="fill:var(--c-tra-s);stroke:var(--c-tra);stroke-width:2"/>';});
+    const ms=Object.keys(med[tam]).map(Number).sort((a,b)=>a-b);
+    if(ms.length>1){let d='';ms.forEach((k,i)=>{d+=(i?'L':'M')+X(k).toFixed(1)+' '+Y(med[tam][k].ms).toFixed(1);});s+='<path d="'+d+'" style="stroke:var(--c-apl);stroke-width:1.6;fill:none"/>';}
+    ms.forEach(k=>{s+='<circle cx="'+X(k)+'" cy="'+Y(med[tam][k].ms)+'" r="5" style="fill:var(--c-apl-s);stroke:var(--c-apl);stroke-width:2"/>';});
+    s+='<path d="M'+X(r)+' '+YT+'L'+X(r)+' '+YB+'" style="stroke:var(--ink);stroke-width:1;stroke-dasharray:3 4"/>';
+    $('svg').innerHTML=s;
+    const ref=refMs(r,px),tec=techoMs(r,px),ventana=(2*r+1)*(2*r+1);
+    let m='<b>Foto de '+nf(w,0)+' × '+nf(h,0)+', r = '+r+'</b>: ventana de '+ventana+' píxeles y '+nf(flop(r,px)/1e6,2)+' MFLOP. ';
+    m+='El equipo de referencia, con un hilo en C, tarda '+nf(ref,ref<10?2:1)+' ms ('+nf(tasa(r),2)+' GFLOP/s). Con sus 4 núcleos, el techo del modelo es '+nf(tec,tec<10?3:2)+' ms: un hilo está a '+nf(ref/tec,0)+' veces de ese techo. ';
+    const q=med[tam][r];
+    if(q){
+      m+='<b>Tu navegador midió '+nf(q.ms,q.ms<10?2:1)+' ms</b> (mejor de '+q.reps+') con un hilo de JavaScript: '+nf(flop(r,px)/(q.ms*1e-3)*1e-9,2)+' GFLOP/s, '+nf(q.ms/ref,1)+' veces el tiempo de la referencia y '+nf(q.ms/tec,0)+' veces su techo. ';
+    }else if(sinReloj)m+='Tu navegador no devolvió un tiempo medible (su reloj no avanzó o está muy redondeado): prueba con una foto más grande o con otro navegador. ';
+    else m+='Pulsa «Medir» para correr el filtro en tu navegador con estos valores. ';
+    m+='El tiempo crece con la ventana, (2r+1)²: al duplicar r se multiplica por 2,8 (de r = 1 a 2) hasta 3,6 (de r = 4 a 8).';
+    $('out').innerHTML='<span>'+m+'</span>';
+  }
+  function bloquear(b){raiz.querySelectorAll('button').forEach(x=>x.disabled=b);}
+  $('medir').addEventListener('click',()=>{const t=$('tam').value,r=+$('r').value;bloquear(true);$('out').innerHTML='<span>Midiendo…</span>';
+    setTimeout(()=>{medir(t,r);bloquear(false);$('c1t').textContent='desenfocada con r = '+r;dibujar();},30);});
+  $('todos').addEventListener('click',()=>{const t=$('tam').value;let k=1;bloquear(true);
+    const paso=()=>{if(k>8){bloquear(false);$('c1t').textContent='desenfocada con r = 8';dibujar();return;}
+      $('out').innerHTML='<span>Midiendo r = '+k+' de 8…</span>';
+      setTimeout(()=>{medir(t,k);k++;dibujar();paso();},30);};paso();});
+  $('borrar').addEventListener('click',()=>{med.s={};med.m={};med.l={};ultimo=null;$('c1t').textContent='desenfocada (aún sin medir)';pintar($('tam').value);dibujar();});
+  $('tam').addEventListener('change',()=>{pintar($('tam').value);dibujar();});
+  $('r').addEventListener('input',dibujar);
+  pintar('l');dibujar();
+})();
+</script>
+</body>
+</html>
