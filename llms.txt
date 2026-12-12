@@ -1,0 +1,35 @@
+# Computación paralela y GPU
+
+> Cómo se reparte un cálculo entre muchos núcleos, vectores y miles de hilos de una GPU: las leyes de Amdahl y Gustafson, la localidad, los modelos de memoria, OpenMP, SIMD, CUDA y WebGPU, MPI y el paralelismo con que se entrenan los modelos de IA.
+
+Curso visual e interactivo de Alexander A. Ramírez M., con licencia CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.es). Sitio: https://aaramirez.github.io/computacion-paralela/
+
+Cada página tiene su versión en Markdown (el mismo nombre con .md). El curso entero en un solo archivo: https://aaramirez.github.io/computacion-paralela/curso-completo.md
+
+## Tabla de contenido
+
+- [Tabla de contenido](https://aaramirez.github.io/computacion-paralela/temario.md)
+
+## Parte 1 · Por qué y cuánto
+
+- [01. Por qué paralelo](https://aaramirez.github.io/computacion-paralela/01-por-que-paralelo.md)
+- [02. Leyes del rendimiento](https://aaramirez.github.io/computacion-paralela/02-leyes-del-rendimiento.md)
+- [03. Memoria y localidad](https://aaramirez.github.io/computacion-paralela/03-memoria-y-localidad.md)
+
+## Parte 2 · Memoria compartida en la CPU
+
+- [04. Coherencia y consistencia](https://aaramirez.github.io/computacion-paralela/04-coherencia-y-consistencia.md)
+- [05. Hilos y OpenMP](https://aaramirez.github.io/computacion-paralela/05-hilos-y-openmp.md)
+- [06. SIMD](https://aaramirez.github.io/computacion-paralela/06-simd.md)
+- [07. Algoritmos paralelos](https://aaramirez.github.io/computacion-paralela/07-algoritmos-paralelos.md)
+
+## Parte 3 · La GPU
+
+- [08. La GPU por dentro](https://aaramirez.github.io/computacion-paralela/08-gpu-por-dentro.md)
+- [09. CUDA y WebGPU](https://aaramirez.github.io/computacion-paralela/09-cuda-y-webgpu.md)
+- [10. Multiplicación de matrices](https://aaramirez.github.io/computacion-paralela/10-multiplicacion-de-matrices.md)
+
+## Parte 4 · Muchas máquinas
+
+- [11. MPI](https://aaramirez.github.io/computacion-paralela/11-mpi.md)
+- [12. Paralelismo en la IA](https://aaramirez.github.io/computacion-paralela/12-paralelismo-en-ia.md)
